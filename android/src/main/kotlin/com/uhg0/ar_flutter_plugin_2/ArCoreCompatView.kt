@@ -218,7 +218,13 @@ class ArCoreCompatView(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT
                 )
-                this.lifecycle = lifecycle
+                // No `this.lifecycle = lifecycle` here: sharedLifecycle already
+                // registered SceneView's observers, and the setter removes and
+                // re-adds them. The lifecycle replays ON_CREATE to the re-added
+                // observer, ARCore.createSession() replaces the first session
+                // without closing it, and that live session is left to
+                // Session.finalize(), whose camera teardown can outlast the 10 s
+                // finalizer watchdog and kill the app (VDSK-583).
                 planeRenderer.isEnabled = true
 
                 configureSession { session, config ->
