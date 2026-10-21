@@ -277,6 +277,8 @@ class ArCoreCompatView(
             override fun onViewDetachedFromWindow(v: android.view.View) {
                 Log.d(TAG, "🔌 SceneView detached from window - marking session as destroyed to prevent EGL crash")
                 sessionDestroyed = true
+                // SceneView destroys itself on detach; its camera closes on a worker thread.
+                ArSessionCoordinator.suppressCameraRacesFor()
             }
         })
 
@@ -769,6 +771,7 @@ class ArCoreCompatView(
         isDisposed = true
         
         Log.d(TAG, "🧹 FORCE SYNC DISPOSE - starting immediate cleanup")
+        ArSessionCoordinator.suppressCameraRacesFor()
         
         try {
             // Cancel method handlers immediately

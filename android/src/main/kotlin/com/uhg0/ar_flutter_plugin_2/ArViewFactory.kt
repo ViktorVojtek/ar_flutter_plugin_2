@@ -1,6 +1,8 @@
 package com.uhg0.ar_flutter_plugin_2
 
 import android.app.Activity
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.content.Context
 import androidx.activity.ComponentActivity
@@ -126,8 +128,15 @@ object ArSessionCoordinator {
     @Volatile
     private var isSoftDisposed = false
     
+    // Window in which the Camera2 teardown race (CameraSessionRace) is swallowed; see
+    // suppressCameraRacesFor(). The end time is only touched on the main thread.
     @Volatile
     private var suppressCameraExceptions = false
+    private var suppressCameraExceptionsUntil = 0L
+    private val endCameraExceptionSuppression = Runnable {
+        suppressCameraExceptions = false
+        Log.d(TAG, "✅ Camera exception suppression disabled")
+    }
     
     // Track creation sequence to detect stale dispose calls
     @Volatile
@@ -354,13 +363,27 @@ object ArSessionCoordinator {
         }
     }
     
+    /** How long camera teardown can still race after a view is detached, disposed or replaced. */
+    const val CAMERA_TEARDOWN_WINDOW_MS = 5000L
+
     /**
-     * Install a global exception handler that catches camera-related exceptions
-     * during AR view transitions. These exceptions are expected and safe to ignore.
-     * 
-     * CRITICAL FIX: Always handle camera session closure exceptions gracefully,
-     * even when suppressCameraExceptions is false. These exceptions can occur
-     * due to race conditions in the Camera2 API that are outside our control.
+     * Swallow the Camera2 teardown race for the next [ms] milliseconds. Windows only ever
+     * extend, and one runnable closes the latest, so a short window cannot end a longer
+     * one. Main thread only.
+     */
+    fun suppressCameraRacesFor(ms: Long = CAMERA_TEARDOWN_WINDOW_MS) {
+        val until = SystemClock.uptimeMillis() + ms
+        if (suppressCameraExceptions && until <= suppressCameraExceptionsUntil) return
+        suppressCameraExceptionsUntil = until
+        suppressCameraExceptions = true
+        mainHandler.removeCallbacks(endCameraExceptionSuppression)
+        mainHandler.postAtTime(endCameraExceptionSuppression, until)
+    }
+
+    /**
+     * Wraps the process-wide uncaught-exception handler (Crashlytics, or the platform's)
+     * so that the one known Camera2 teardown race does not kill the app. Everything else
+     * reaches the original handler.
      */
     fun installExceptionHandler() {
         if (originalHandler != null) return // Already installed
@@ -368,65 +391,19 @@ object ArSessionCoordinator {
         originalHandler = Thread.getDefaultUncaughtExceptionHandler()
         
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            // CRITICAL FIX: Always catch camera session closure exceptions
-            // These can occur due to race conditions even when we're not actively disposing
-            // The Camera2 API background threads can call stopRepeating() after the session
-            // is already closed by another thread - this is a known Android behavior
-            if (isCameraSessionException(throwable)) {
-                Log.w(TAG, "🔇 Suppressing camera session exception (expected during AR lifecycle): ${throwable.message}")
-                Log.w(TAG, "   Thread: ${thread.name}, suppressCameraExceptions=$suppressCameraExceptions")
-                // Log stack trace for debugging but don't crash
-                Log.d(TAG, "   Stack trace: ${throwable.stackTraceToString().take(500)}...")
-                // Don't crash - this is expected during AR view transitions and background cleanup
+            // Never on the main thread: its looper has already unwound, so swallowing
+            // would leave the app frozen and the crash unreported.
+            if (suppressCameraExceptions &&
+                thread !== Looper.getMainLooper().thread &&
+                CameraSessionRace.matches(throwable)
+            ) {
+                Log.w(TAG, "Suppressed Camera2 teardown race on ${thread.name}", throwable)
                 return@setDefaultUncaughtExceptionHandler
             }
-            
-            // Otherwise, forward to original handler
             originalHandler?.uncaughtException(thread, throwable)
         }
         
         Log.d(TAG, "✅ Installed AR exception handler")
-    }
-    
-    /**
-     * Check if the exception is a camera session closure exception (expected during disposal)
-     * 
-     * CRITICAL: This check is comprehensive to catch all variants of camera session
-     * closure exceptions from the Camera2 API. These exceptions are benign and occur
-     * due to race conditions in Android's camera subsystem.
-     */
-    private fun isCameraSessionException(throwable: Throwable): Boolean {
-        val message = throwable.message?.lowercase() ?: ""
-        val stackTrace = throwable.stackTraceToString()
-        
-        // CameraAccessException is always camera-related — explicit type check is R8/obfuscation-safe
-        if (throwable is android.hardware.camera2.CameraAccessException) {
-            return true
-        }
-        
-        // Check for IllegalStateException with camera-related messages
-        if (throwable is IllegalStateException) {
-            if (message.contains("session has been closed") ||
-                message.contains("session already closed") ||
-                message.contains("cameracapturesession") ||
-                message.contains("camera") && message.contains("closed") ||
-                message.contains("further changes are illegal")) {
-                return true
-            }
-        }
-        
-        // Check stack trace for Camera2 API components
-        if (stackTrace.contains("CameraCaptureSession") ||
-            stackTrace.contains("CameraDevice") ||
-            stackTrace.contains("stopRepeating") ||
-            stackTrace.contains("checkNotClosed") ||
-            stackTrace.contains("camera2") ||
-            // Also catch SceneView internal camera handling
-            stackTrace.contains("ARSceneView") && message.contains("session")) {
-            return true
-        }
-        
-        return false
     }
     
     /**
@@ -450,7 +427,7 @@ object ArSessionCoordinator {
             if (existing != null) {
                 Log.d(TAG, "⚠️ Found existing AR view - disposing first")
                 isDisposing = true
-                suppressCameraExceptions = true  // Start suppressing camera exceptions
+                suppressCameraRacesFor()
                 
                 try {
                     // Arm the latch BEFORE calling forceDisposeSync() so the signal
@@ -510,12 +487,8 @@ object ArSessionCoordinator {
             Log.d(TAG, "✅ New view creation protection window closed")
         }, 2000)  // Keep protection for 2 seconds
         
-        // Keep exception suppression enabled even longer since background camera
-        // threads can continue running for several seconds after session transitions
-        mainHandler.postDelayed({
-            suppressCameraExceptions = false
-            Log.d(TAG, "✅ Camera exception suppression disabled")
-        }, 5000)  // Keep suppression for 5 seconds to cover async camera cleanup
+        // The previous view's camera threads can keep running for seconds after the switch.
+        suppressCameraRacesFor()
     }
     
     /**
@@ -534,7 +507,7 @@ object ArSessionCoordinator {
     fun markCreatingNewView(): Long {
         synchronized(lock) {
             isCreatingNewView = true
-            suppressCameraExceptions = true
+            suppressCameraRacesFor()
             currentCreationSequence++
             Log.d(TAG, "🚧 Marked: new view creation in progress (sequence: $currentCreationSequence)")
             return currentCreationSequence
@@ -658,17 +631,11 @@ object ArSessionCoordinator {
      */
     private fun performFullDispose(view: ArCoreCompatView) {
         Log.d(TAG, "🗑️ Performing full dispose of AR resources")
-        suppressCameraExceptions = true
-        
+        // forceDisposeSync() opens the camera teardown window itself.
         try {
             view.forceDisposeSync()
         } catch (e: Exception) {
             Log.e(TAG, "Error during full dispose", e)
-        } finally {
-            // Delay turning off exception suppression
-            mainHandler.postDelayed({
-                suppressCameraExceptions = false
-            }, 1000)
         }
     }
     
