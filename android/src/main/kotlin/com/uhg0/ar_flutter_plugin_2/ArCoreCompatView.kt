@@ -30,6 +30,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.platform.PlatformView
 import io.github.sceneview.ar.ARSceneView
+import io.github.sceneview.ar.arcore.configure
 import io.github.sceneview.ar.node.AnchorNode
 import io.github.sceneview.gesture.MoveGestureDetector
 import io.github.sceneview.gesture.RotateGestureDetector
@@ -168,9 +169,11 @@ class ArCoreCompatView(
     private var activePointerCount = 0
     private var isRotationActive = false  // Flag to track active rotation state
     
-    // Depth occlusion state tracking (SceneView handles this automatically when depth is enabled)
-    // We just track the state for the Flutter API
-    private var depthOcclusionEnabled = true  // Enabled by default when depth mode is AUTOMATIC
+    // Session settings applied by applySessionConfig() to every new session and again
+    // whenever Flutter changes them. Declared before init {}: the ARSceneView
+    // constructor already creates the session and calls back into this class.
+    private var planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
+    private var depthOcclusionEnabled = false
     
     // Configurable gesture settings (set at init time only)
     private var debugGesturesEnabled = false  // Enable verbose gesture logging for development
@@ -212,6 +215,7 @@ class ArCoreCompatView(
                 // the session, so a callback set afterwards would miss it.
                 onSessionCreated = { session ->
                     Log.i(TAG, "ARCore session created ${System.identityHashCode(session)}")
+                    applySessionConfig(session)
                 },
                 onSessionFailed = { e -> Log.w(TAG, "ARCore session failed", e) }
             ).apply {
@@ -227,32 +231,6 @@ class ArCoreCompatView(
                 // Session.finalize(), whose camera teardown can outlast the 10 s
                 // finalizer watchdog and kill the app (VDSK-583).
                 planeRenderer.isEnabled = true
-
-                configureSession { session, config ->
-                    // Enable depth mode for occlusion support
-                    val depthSupported = session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)
-                    config.depthMode = if (depthSupported) {
-                        Config.DepthMode.AUTOMATIC
-                    } else {
-                        Config.DepthMode.DISABLED
-                    }
-                    
-                    config.planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-                    config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
-                    config.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
-                    
-                    Log.i(TAG, "🔍 Depth API: ${if (depthSupported) "ENABLED - Occlusion supported" else "DISABLED - Device doesn't support depth"}")
-                    
-                    // When depth mode is enabled, SceneView automatically handles depth-based occlusion
-                    // Virtual objects will appear behind real-world objects
-                    if (depthSupported) {
-                        depthOcclusionEnabled = true
-                        Log.i(TAG, "✅ Depth occlusion ENABLED - Virtual objects will be occluded by real objects")
-                    } else {
-                        depthOcclusionEnabled = false
-                        Log.i(TAG, "⚠️ Depth not supported on this device - occlusion unavailable")
-                    }
-                }
             }
         }
         
@@ -1267,15 +1245,9 @@ class ArCoreCompatView(
                 val enable = call.argument<Boolean>("enable") ?: true
                 val session = sceneView.session
                 if (session != null && session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
-                    // Reconfigure session to change depth mode
-                    sceneView.configureSession { _, config ->
-                        config.depthMode = if (enable) {
-                            Config.DepthMode.AUTOMATIC
-                        } else {
-                            Config.DepthMode.DISABLED
-                        }
-                    }
                     depthOcclusionEnabled = enable
+                    applySessionConfig(session)
+                    sceneView.cameraStream?.isDepthOcclusionEnabled = enable
                     Log.i(TAG, "🔍 Depth occlusion ${if (enable) "ENABLED" else "DISABLED"}")
                     result.success(true)
                 } else {
@@ -1363,6 +1335,33 @@ class ArCoreCompatView(
         }
     }
 
+    /**
+     * Applies this view's session settings to [session]. sceneView.configureSession {}
+     * cannot do this: it only runs for sessions created after the call, and the session
+     * already exists by then. Also runs from the ARSceneView constructor, before
+     * sceneView is assigned, so it must not touch sceneView.
+     */
+    private fun applySessionConfig(session: Session) {
+        runCatching {
+            session.configure { config ->
+                config.planeFindingMode = planeFindingMode
+                // getLightEstimate reports pixelIntensity, which ARCore fills only in this mode.
+                config.lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
+                config.depthMode =
+                    if (depthOcclusionEnabled && session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                        Config.DepthMode.AUTOMATIC
+                    } else {
+                        Config.DepthMode.DISABLED
+                    }
+                config.instantPlacementMode = Config.InstantPlacementMode.DISABLED
+            }
+        }.onSuccess {
+            Log.i(TAG, "Session configured: planes=$planeFindingMode, light=AMBIENT_INTENSITY, depth=${session.config.depthMode}")
+        }.onFailure { e ->
+            Log.w(TAG, "Session configuration failed", e)
+        }
+    }
+
     private fun configureSession(arguments: Map<*, *>?) {
         val showPlanes = arguments?.get("showPlanes") as? Boolean ?: true
         val planeDetectionIndex = (arguments?.get("planeDetectionConfig") as? Number)?.toInt()
@@ -1384,24 +1383,13 @@ class ArCoreCompatView(
             Log.i(TAG, "🔧 Max pan distance: ${maxPanDistanceMeters}m")
         }
 
-        sceneView.configureSession { session, config ->
-            config.lightEstimationMode = Config.LightEstimationMode.ENVIRONMENTAL_HDR
-            config.instantPlacementMode = Config.InstantPlacementMode.LOCAL_Y_UP
-            config.depthMode = if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
-                Config.DepthMode.AUTOMATIC
-            } else {
-                Config.DepthMode.DISABLED
-            }
-
-            config.planeFindingMode = when (planeDetectionIndex) {
-                1 -> Config.PlaneFindingMode.HORIZONTAL
-                2 -> Config.PlaneFindingMode.VERTICAL
-                3 -> Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
-                else -> Config.PlaneFindingMode.DISABLED
-            }
-            
-            Log.i(TAG, "✅ Session configured: planeFindingMode = ${config.planeFindingMode}")
+        planeFindingMode = when (planeDetectionIndex) {
+            1 -> Config.PlaneFindingMode.HORIZONTAL
+            2 -> Config.PlaneFindingMode.VERTICAL
+            3 -> Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
+            else -> Config.PlaneFindingMode.DISABLED
         }
+        sceneView.session?.let(::applySessionConfig)
 
         sceneView.planeRenderer.isVisible = showPlanes
         sceneView.planeRenderer.isEnabled = planeDetectionIndex != null && planeDetectionIndex != 0
