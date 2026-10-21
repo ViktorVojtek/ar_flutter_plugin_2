@@ -212,7 +212,8 @@ class ArCoreCompatView(
                 // the session, so a callback set afterwards would miss it.
                 onSessionCreated = { session ->
                     Log.i(TAG, "ARCore session created ${System.identityHashCode(session)}")
-                }
+                },
+                onSessionFailed = { e -> Log.w(TAG, "ARCore session failed", e) }
             ).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
