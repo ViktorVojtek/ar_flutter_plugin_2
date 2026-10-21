@@ -207,7 +207,12 @@ class ArCoreCompatView(
             sceneView = ARSceneView(
                 context = context,
                 sharedActivity = activity,
-                sharedLifecycle = lifecycle
+                sharedLifecycle = lifecycle,
+                // Passed here, not set later: the constructor already creates
+                // the session, so a callback set afterwards would miss it.
+                onSessionCreated = { session ->
+                    Log.i(TAG, "ARCore session created ${System.identityHashCode(session)}")
+                }
             ).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
