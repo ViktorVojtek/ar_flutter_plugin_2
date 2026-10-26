@@ -11,6 +11,7 @@ import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.View
 import com.google.android.filament.Texture
+import com.google.android.filament.gltfio.FilamentAsset
 import java.nio.ByteBuffer
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -134,6 +135,7 @@ class ArCoreCompatView(
 
     private val anchorRecords = ConcurrentHashMap<String, AnchorRecord>()
     private val nodeRecords = ConcurrentHashMap<String, NodeRecord>()
+    private val liveModelAssets: MutableSet<FilamentAsset> = ConcurrentHashMap.newKeySet()
 
     private val seenPlanes = mutableSetOf<String>()
     private var environmentInitialized = false
@@ -231,6 +233,7 @@ class ArCoreCompatView(
                 // Session.finalize(), whose camera teardown can outlast the 10 s
                 // finalizer watchdog and kill the app (VDSK-583).
                 planeRenderer.isEnabled = true
+                onBeforeDestroy = { destroyNodesAndAnchors() }
             }
         }
         
@@ -871,24 +874,41 @@ class ArCoreCompatView(
         (sceneView as? TeardownAwareArSceneView)?.engineDestroyed ?: !sceneView.isAttachedToWindow
 
     /**
-     * Nodes and anchors own Filament entities. Once the Engine is destroyed the
-     * entities are gone with it, and node.destroy() would hand freed handles to
-     * native code, which runCatching cannot catch.
+     * Nodes and anchors own Filament entities, and every ModelNode a glTF asset
+     * that SceneView's ModelLoader never frees by itself (its destroy() only
+     * forgets them). Once the Engine is destroyed the entities are gone with it,
+     * and node.destroy() would hand freed handles to native code, which
+     * runCatching cannot catch.
      */
     private fun destroyNodesAndAnchors() {
         if (engineGone()) {
             Log.d(TAG, "🧹 Engine already destroyed, dropping ${nodeRecords.size} nodes and ${anchorRecords.size} anchors")
+            liveModelAssets.clear()
         } else {
-            nodeRecords.values.forEach { record -> runCatching { record.node.destroy() } }
+            nodeRecords.values.forEach { record -> destroyNodeAndModel(record.node) }
             anchorRecords.values.forEach { record ->
-                runCatching {
-                    record.anchor.detach()
-                    record.node.destroy()
-                }
+                runCatching { record.anchor.detach() }
+                destroyNodeAndModel(record.node)
             }
+            releaseModelAssets(liveModelAssets.toList())
         }
         nodeRecords.clear()
         anchorRecords.clear()
+    }
+
+    private fun destroyNodeAndModel(node: Node) {
+        val assets = modelAssetsOf(node)
+        runCatching { node.destroy() }
+        releaseModelAssets(assets)
+    }
+
+    private fun modelAssetsOf(node: Node): List<FilamentAsset> =
+        listOfNotNull((node as? ModelNode)?.model) + node.childNodes.flatMap(::modelAssetsOf)
+
+    private fun releaseModelAssets(assets: Collection<FilamentAsset>) {
+        assets.filter(liveModelAssets::remove).forEach { asset ->
+            runCatching { sceneView.modelLoader.destroyModel(asset) }
+        }
     }
 
     /**
@@ -1743,6 +1763,7 @@ class ArCoreCompatView(
                     sceneView.modelLoader.loadModelInstance(uri)
                         ?: throw IllegalArgumentException("Unable to load model: $uri")
                 }
+                liveModelAssets += modelInstance.asset
 
                 // Create and configure model node on main thread
                 val modelNode = ModelNode(modelInstance).apply {
@@ -1839,7 +1860,7 @@ class ArCoreCompatView(
         // Defer destruction to ensure any in-flight gesture events complete
         sceneView?.post {
             runCatching {
-                record.node.destroy()
+                destroyNodeAndModel(record.node)
             }.onFailure { e ->
                 Log.w(TAG, "⚠️ Exception during node destroy (may be expected if gesture was active): ${e.message}")
             }
@@ -1869,14 +1890,14 @@ class ArCoreCompatView(
         sceneView?.post {
             try {
                 // Destroy the node (SceneView handles resource cleanup)
-                record.node.destroy()
+                destroyNodeAndModel(record.node)
                 Log.d(TAG, "✅ Node destroyed: $nodeId")
             } catch (t: Throwable) {
                 Log.w(TAG, "⚠️ Exception during node destroy (may be expected if gesture was active): ${t.message}")
             }
         } ?: run {
             // Fallback if sceneView is null - destroy directly
-            runCatching { record.node.destroy() }
+            runCatching { destroyNodeAndModel(record.node) }
         }
         
         Log.d(TAG, "✅ Node removed from records: $nodeId")
@@ -1981,7 +2002,7 @@ class ArCoreCompatView(
                 }
                 val anchor = anchorRecords.remove(name)
                 if (anchor != null) {
-                    runCatching { anchor.node.destroy() }
+                    runCatching { destroyNodeAndModel(anchor.node) }
                     result.success(true)
                 } else {
                     result.error("ANCHOR_NOT_FOUND", "Unknown anchor: $name", null)
@@ -2364,14 +2385,14 @@ class ArCoreCompatView(
                     anchorRecords.values.forEach { record ->
                         runCatching {
                             record.anchor.detach()
-                            record.node.destroy()
+                            destroyNodeAndModel(record.node)
                         }
                     }
                     anchorRecords.clear()
                     
                     // Clear nodes
                     nodeRecords.values.forEach { record ->
-                        runCatching { record.node.destroy() }
+                        runCatching { destroyNodeAndModel(record.node) }
                     }
                     nodeRecords.clear()
                 }
@@ -2422,7 +2443,7 @@ class ArCoreCompatView(
                 nodeRecords.values.forEach { record ->
                     runCatching {
                         // Destroy node (SceneView handles resource cleanup)
-                        record.node.destroy()
+                        destroyNodeAndModel(record.node)
                     }
                 }
                 nodeRecords.clear()
@@ -2433,7 +2454,7 @@ class ArCoreCompatView(
                     anchorRecords.values.forEach { record ->
                         runCatching {
                             record.anchor.detach()
-                            record.node.destroy()
+                            destroyNodeAndModel(record.node)
                         }
                     }
                     anchorRecords.clear()
@@ -2487,7 +2508,7 @@ class ArCoreCompatView(
     private fun removeAllNodes() {
         Log.d(TAG, "🗑️ Removing all nodes")
         nodeRecords.values.forEach { record ->
-            runCatching { record.node.destroy() }
+            runCatching { destroyNodeAndModel(record.node) }
         }
         nodeRecords.clear()
         Log.d(TAG, "✅ All nodes removed")
@@ -2635,6 +2656,7 @@ class ArCoreCompatView(
                         Log.d(TAG, "📥 Loading model from URI: ${nodeState.uri}")
                         modelInstance = sceneView.modelLoader.loadModelInstance(nodeState.uri)
                             ?: throw IllegalArgumentException("Unable to load model: ${nodeState.uri}")
+                        liveModelAssets += modelInstance.asset
                         
                         // Cache for future use
                         ArSessionCoordinator.cacheModel(nodeState.uri, modelInstance)

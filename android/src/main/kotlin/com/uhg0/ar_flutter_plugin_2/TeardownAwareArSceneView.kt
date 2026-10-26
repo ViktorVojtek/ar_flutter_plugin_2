@@ -1,10 +1,13 @@
 package com.uhg0.ar_flutter_plugin_2
 
 import android.content.Context
+import android.opengl.EGL14
+import android.opengl.EGLContext
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.lifecycle.Lifecycle
 import com.google.ar.core.Session
+import io.github.sceneview.SceneView
 import io.github.sceneview.ar.ARSceneView
 
 /**
@@ -41,6 +44,9 @@ internal class TeardownAwareArSceneView(
     val engineDestroyed: Boolean
         get() = isDestroyed
 
+    /** Runs on the main thread right before the Engine goes, so the owner can free what it created on it. */
+    var onBeforeDestroy: (() -> Unit)? = null
+
     override fun onDetachedFromWindow() {
         val liveSession = if (isDestroyed) null else session
         if (liveSession != null) {
@@ -52,11 +58,41 @@ internal class TeardownAwareArSceneView(
     }
 
     override fun destroy() {
+        if (!isDestroyed) {
+            onBeforeDestroy?.let { hook -> runCatching(hook).onFailure { Log.w(TAG, "AR teardown hook failed", it) } }
+            onBeforeDestroy = null
+            // SceneView 2.3.0: MaterialLoader builds its own UbershaderProvider, whose
+            // decompressed material archive is 16 MB, and MaterialLoader.destroy()
+            // never frees it (ModelLoader frees its own). Measured 2026-10-26 with
+            // heapprofd: two 16 MB archives per AR view, one freed.
+            runCatching {
+                materialLoader.ubershaderProvider.destroyMaterials()
+                materialLoader.ubershaderProvider.destroy()
+            }.onFailure { Log.w(TAG, "ubershader provider teardown failed", it) }
+        }
         // The last Frame pins native camera data until Frame.finalize(); drop it
         // so the frame and the session wrapper become unreachable right away.
         runCatching { frame = null }
+        val eglDisplay = EGL14.eglGetCurrentDisplay()
+        val eglContext = EGL14.eglGetCurrentContext()
+        val eglDrawSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
+        val ownsCurrentContext = eglContext != EGL14.EGL_NO_CONTEXT && eglContext == sceneViewEglContext()
         super.destroy()
+        // SceneView destroys its EGL context but leaves it current on this thread and
+        // never destroys the 1x1 pbuffer it made current, so the driver keeps both
+        // (about 1 MB per view) until the process dies.
+        if (ownsCurrentContext && EGL14.eglGetCurrentContext() == eglContext) {
+            runCatching {
+                EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+                if (eglDrawSurface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglDrawSurface)
+            }.onFailure { Log.w(TAG, "EGL teardown failed", it) }
+        }
     }
+
+    /** SceneView keeps the shared context it created in a private field; nothing else exposes it. */
+    private fun sceneViewEglContext(): EGLContext? = runCatching {
+        SceneView::class.java.getDeclaredField("defaultEglContext").apply { isAccessible = true }.get(this) as? EGLContext
+    }.getOrNull()
 
     private companion object {
         const val TAG = "SceneViewCompat"
