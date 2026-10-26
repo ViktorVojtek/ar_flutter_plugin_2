@@ -207,7 +207,7 @@ class ArCoreCompatView(
             }
         } else {
             isReusingCachedView = false
-            sceneView = ARSceneView(
+            sceneView = TeardownAwareArSceneView(
                 context = context,
                 sharedActivity = activity,
                 sharedLifecycle = lifecycle,
@@ -831,19 +831,7 @@ class ArCoreCompatView(
             
             // Clear nodes synchronously
             Log.d(TAG, "🧹 SYNC Phase 2: Clearing nodes and anchors")
-            nodeRecords.values.forEach { record ->
-                runCatching { record.node.destroy() }
-            }
-            nodeRecords.clear()
-            
-            // Clear anchors synchronously
-            anchorRecords.values.forEach { record ->
-                runCatching { 
-                    record.anchor.detach()
-                    record.node.destroy()
-                }
-            }
-            anchorRecords.clear()
+            destroyNodesAndAnchors()
             
             // Destroy SceneView synchronously with defensive exception handling
             Log.d(TAG, "🧹 SYNC Phase 3: Destroying SceneView")
@@ -859,8 +847,10 @@ class ArCoreCompatView(
             
             // Unregister from coordinator
             ArSessionCoordinator.unregisterView(this)
+            removeLifecycleObserver()
             
             Log.d(TAG, "✅ FORCE SYNC DISPOSE complete")
+            ArSessionCoordinator.requestTeardownGc()
             
         } catch (t: Throwable) {
             Log.e(TAG, "❌ Error during force sync dispose", t)
@@ -871,6 +861,36 @@ class ArCoreCompatView(
         }
     }
     
+    private fun removeLifecycleObserver() {
+        lifecycleObserver?.let { observer -> runCatching { lifecycle.removeObserver(observer) } }
+        lifecycleObserver = null
+    }
+
+    /** True once SceneView destroyed its Engine (it does so by itself when the view is detached). */
+    private fun engineGone(): Boolean =
+        (sceneView as? TeardownAwareArSceneView)?.engineDestroyed ?: !sceneView.isAttachedToWindow
+
+    /**
+     * Nodes and anchors own Filament entities. Once the Engine is destroyed the
+     * entities are gone with it, and node.destroy() would hand freed handles to
+     * native code, which runCatching cannot catch.
+     */
+    private fun destroyNodesAndAnchors() {
+        if (engineGone()) {
+            Log.d(TAG, "🧹 Engine already destroyed, dropping ${nodeRecords.size} nodes and ${anchorRecords.size} anchors")
+        } else {
+            nodeRecords.values.forEach { record -> runCatching { record.node.destroy() } }
+            anchorRecords.values.forEach { record ->
+                runCatching {
+                    record.anchor.detach()
+                    record.node.destroy()
+                }
+            }
+        }
+        nodeRecords.clear()
+        anchorRecords.clear()
+    }
+
     /**
      * Pause the session only - keep resources allocated.
      * Used for soft dispose during background transitions.
@@ -1046,6 +1066,7 @@ class ArCoreCompatView(
             
             // Unregister but don't destroy
             ArSessionCoordinator.unregisterView(this)
+            removeLifecycleObserver()
             Log.d(TAG, "✅ Non-destructive dispose complete (new view owns resources)")
             return
         }
@@ -1065,6 +1086,7 @@ class ArCoreCompatView(
             // CRITICAL FIX: Safely pause session with validity checks to prevent SIGSEGV
             // The session may have been destroyed by Filament/SceneView cleanup (e.g., after corrupted model load)
             safelyPauseSession("recoverable dispose")
+            removeLifecycleObserver()
             
             // DON'T cleanup anything else - keep the SceneView, nodes, anchors, everything!
             // When app returns to foreground, session will resume automatically via lifecycle
@@ -1083,11 +1105,7 @@ class ArCoreCompatView(
         // Unregister from coordinator immediately
         ArSessionCoordinator.unregisterView(this)
         
-        // Remove lifecycle observer
-        lifecycleObserver?.let { observer ->
-            runCatching { lifecycle.removeObserver(observer) }
-        }
-        lifecycleObserver = null
+        removeLifecycleObserver()
         
         try {
             // Cancel method handlers immediately to prevent new calls
@@ -1148,21 +1166,7 @@ class ArCoreCompatView(
                 if (isDisposed) {
                     try {
                         Log.d(TAG, "🧹 Phase 2: Clearing nodes and anchors")
-                        
-                        // Clear nodes first (children before parents) - with defensive try/catch
-                        nodeRecords.values.forEach { record ->
-                            runCatching { record.node.destroy() }
-                        }
-                        nodeRecords.clear()
-                        
-                        // Then clear anchors
-                        anchorRecords.values.forEach { record ->
-                            runCatching { 
-                                record.anchor.detach()
-                                record.node.destroy()
-                            }
-                        }
-                        anchorRecords.clear()
+                        destroyNodesAndAnchors()
                         
                         Log.d(TAG, "🧹 Phase 3: Destroying SceneView")
                         
@@ -1178,6 +1182,7 @@ class ArCoreCompatView(
                         }
                         
                         Log.d(TAG, "✅ Disposal complete - all resources cleaned up")
+                        ArSessionCoordinator.requestTeardownGc()
                         
                     } catch (t: Throwable) {
                         Log.e(TAG, "❌ Error during scene cleanup", t)

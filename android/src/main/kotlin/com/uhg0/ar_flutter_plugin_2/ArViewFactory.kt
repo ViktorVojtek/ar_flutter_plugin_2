@@ -12,6 +12,7 @@ import io.flutter.plugin.platform.PlatformViewFactory
 import androidx.lifecycle.Lifecycle
 import io.flutter.plugin.common.BinaryMessenger
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineExceptionHandler
 
@@ -163,6 +164,37 @@ object ArSessionCoordinator {
     // Allows prepareForNewView() to wait efficiently instead of using a fixed sleep.
     @Volatile
     private var cleanupLatch: CountDownLatch? = null
+
+    /**
+     * ARCore frees its session wrapper and every Frame only in finalizers, and
+     * this app's Java heap grows too slowly between AR visits to trigger a GC
+     * on its own. Measured 2026-10-26 on a POCO M3 Pro: a forced GC after ten
+     * open/close cycles returned about 130 MB of native heap. So each AR
+     * teardown asks for one GC, off the main thread, once the view's own
+     * cleanup has had a moment to finish.
+     */
+    private val teardownGcPending = AtomicBoolean(false)
+
+    fun requestTeardownGc(delayMs: Long = 1_000) {
+        if (!teardownGcPending.compareAndSet(false, true)) return
+        Thread({
+            try {
+                Thread.sleep(delayMs)
+                val started = SystemClock.elapsedRealtime()
+                // Two passes: a Frame's finalizer keeps its Session reachable until
+                // the next collection, so one pass frees the frames, the second the session.
+                repeat(2) {
+                    Runtime.getRuntime().gc()
+                    System.runFinalization()
+                }
+                Log.i(TAG, "AR teardown GC done in ${SystemClock.elapsedRealtime() - started} ms")
+            } catch (t: Throwable) {
+                Log.w(TAG, "AR teardown GC failed", t)
+            } finally {
+                teardownGcPending.set(false)
+            }
+        }, "ar-teardown-gc").apply { isDaemon = true }.start()
+    }
 
     /**
      * Signal that the current view's synchronous cleanup (scope cancel + session pause)
