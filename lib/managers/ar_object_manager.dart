@@ -53,6 +53,12 @@ class ARObjectManager {
     print("✅ ARObjectManager constructor completed");
   }
 
+  /// Releases the platform channel handler (and the callbacks it holds) once
+  /// the AR view is gone.
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+  }
+
   Future<void> _platformCallHandler(MethodCall call) {
     if (debug) {
       print('_platformCallHandler call ${call.method} ${call.arguments}');

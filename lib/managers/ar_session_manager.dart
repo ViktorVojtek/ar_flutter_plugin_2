@@ -334,6 +334,9 @@ class ARSessionManager {
     } catch (e) {
       print(e);
     }
+    // The handler holds this manager and its callbacks; a platform view is
+    // never resurrected, so release them with the view.
+    _channel.setMethodCallHandler(null);
   }
 
   /// Pause the AR session gracefully.

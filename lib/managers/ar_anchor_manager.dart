@@ -31,6 +31,12 @@ class ARAnchorManager {
     }
   }
 
+  /// Releases the platform channel handler (and the callbacks it holds) once
+  /// the AR view is gone.
+  void dispose() {
+    _channel.setMethodCallHandler(null);
+  }
+
   /// Activates collaborative AR mode (using Google Cloud Anchors)
   initGoogleCloudAnchorMode() async {
     _channel.invokeMethod<bool>('initGoogleCloudAnchorMode', {});
