@@ -552,6 +552,7 @@ extension IosARViewRealityKit {
                     self.processGltfData(data: data, originalURL: url, completion: completion)
                 }
             }
+            modelDownloads.add(downloadTask)
             downloadTask.resume()
         } else {
             // Local file - process directly on background queue
@@ -599,11 +600,13 @@ extension IosARViewRealityKit {
             
             // Dispatch to main thread for RealityKit loading (cancellableCollection access must be on main thread)
             DispatchQueue.main.async { [weak self] in
-                guard let self = self else {
-                    completion(.failure(NSError(domain: "IosARView", code: 500, userInfo: [NSLocalizedDescriptionKey: "View deallocated"])))
+                guard let self = self, !self.isDisposed else {
+                    try? FileManager.default.removeItem(at: usdzURL)
+                    try? FileManager.default.removeItem(at: destURL)
+                    completion(.failure(NSError(domain: "IosARView", code: 500, userInfo: [NSLocalizedDescriptionKey: "View closed"])))
                     return
                 }
-                
+
                 self.loadUsdzEntityAsync(from: usdzURL) { result in
                     // Cleanup (on background queue)
                     DispatchQueue.global(qos: .background).async {
@@ -909,6 +912,12 @@ extension IosARViewRealityKit {
                 print("✅ [CALLBACK] Entity loaded successfully")
                 
                 DispatchQueue.main.async {
+                    // The view was closed, or its anchors were cleared, while the model loaded.
+                    guard !self.isDisposed, anchorEntity.scene != nil else {
+                        result(FlutterError(code: "CANCELLED", message: "AR view closed while the model was loading", details: nil))
+                        return
+                    }
+
                     print("🔵 [MAIN] Configuring and adding entity to anchor")
                     self.configureEntity(entity, nodeId: nodeId, transformMatrix: transformMatrix, scale: scale)
                     
@@ -933,7 +942,7 @@ extension IosARViewRealityKit {
                 
                 DispatchQueue.main.async {
                     result(FlutterError(
-                        code: "LOAD_FAILED",
+                        code: self.isDisposed ? "CANCELLED" : "LOAD_FAILED",
                         message: "Failed to load model: \(error.localizedDescription)",
                         details: nil
                     ))
@@ -941,7 +950,7 @@ extension IosARViewRealityKit {
             }
         }
     }
-    
+
     /// Parse anchor transform from Flutter (helper for addNodeWithAnchor)
     private func parseAnchorTransform(matrix: [NSNumber]) -> simd_float4x4 {
         let m = matrix.map { Float($0.floatValue) }

@@ -84,7 +84,13 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
     
     // Combine subscriptions
     var cancellableCollection = Set<AnyCancellable>()
-    
+
+    // Teardown state. RealityKit is main-thread only: once `isDisposed` is set,
+    // no load that is still in flight may add anything to the scene.
+    private(set) var isDisposed = false
+    let modelDownloads = NSHashTable<URLSessionDataTask>.weakObjects()
+    private static var liveViewCount = 0
+
     // MARK: - Initialization
     
     init(
@@ -112,7 +118,8 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
         )
         
         super.init()
-        
+        IosARViewRealityKit.liveViewCount += 1
+
         // Configure ARView
         setupARView()
         
@@ -126,7 +133,12 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
         
         print("✅ RealityKit ARView initialized")
     }
-    
+
+    deinit {
+        IosARViewRealityKit.liveViewCount -= 1
+        NSLog("[ar_flutter_plugin_2] AR view released, live views: %d", IosARViewRealityKit.liveViewCount)
+    }
+
     // MARK: - Setup Methods
     
     private func setupARView() {
@@ -174,36 +186,58 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
         return self.arView
     }
     
+    /// Releases the session and the scene. Answers with what it released so the
+    /// app can log it: `anchorsReleased`, `entitiesReleased`, `anchorsLeft` and
+    /// `liveViews` (AR views alive in the process, this one included).
     func onDispose(_ result: FlutterResult) {
-        print("🧹 Disposing RealityKit ARView...")
-        
-        // Pause AR session
+        guard !isDisposed else {
+            result(nil)
+            return
+        }
+        isDisposed = true
+
+        // Loads still in flight must not reach the scene.
+        modelDownloads.allObjects.forEach { $0.cancel() }
+        modelDownloads.removeAllObjects()
+        cancellableCollection.removeAll()
+
         arView.session.pause()
-        
-        // Clear all entities
+        arView.session.delegate = nil
+        coachingView.session = nil
+        coachingView.delegate = nil
+        coachingView.removeFromSuperview()
+
+        arView.gestureRecognizers?.forEach { arView.removeGestureRecognizer($0) }
+        panGesture = nil
+        rotationGesture = nil
+        pinchGesture = nil
+        selectedEntity = nil
+
+        stopLightingMonitoring()
+        cleanupEnhancedLighting()
+
+        let anchorsReleased = arView.scene.anchors.count
+        let entitiesReleased = entityCollection.count
         arView.scene.anchors.removeAll()
         entityCollection.removeAll()
         anchorCollection.removeAll()
         anchorEntityCollection.removeAll()
         trackedPlanes.removeAll()
         assetCache.removeAll()
-        
-        // Stop lighting monitoring
-        stopLightingMonitoring()
-        
-        // Clean up enhanced lighting
-        cleanupEnhancedLighting()
-        
-        // Clear cancellables
-        cancellableCollection.removeAll()
-        
-        // Clear method channel handlers
+
+        // The handlers hold this view; clearing them lets it go.
         sessionManagerChannel.setMethodCallHandler(nil)
         objectManagerChannel.setMethodCallHandler(nil)
         anchorManagerChannel.setMethodCallHandler(nil)
-        
-        print("✅ RealityKit ARView disposed")
-        result(nil)
+
+        let summary: [String: Any] = [
+            "anchorsReleased": anchorsReleased,
+            "entitiesReleased": entitiesReleased,
+            "anchorsLeft": arView.scene.anchors.count,
+            "liveViews": IosARViewRealityKit.liveViewCount,
+        ]
+        NSLog("[ar_flutter_plugin_2] AR view disposed: %@", summary.description)
+        result(summary)
     }
     
     // MARK: - Session Method Handler
@@ -233,9 +267,13 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
         case "snapshot":
             takeSnapshot(result: result)
             
+        case "pause":
+            arView.session.pause()
+            result(true)
+
         case "dispose":
             onDispose(result)
-            
+
         case "showPlanes":
             if let showPlanesArgument = arguments?["showPlanes"] as? Bool {
                 showPlanes = showPlanesArgument
@@ -483,9 +521,12 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
         return true
     }
     
+    /// "Non-blocking" means the channel call is answered first. The work itself
+    /// stays on the main thread: changing the scene from another thread races
+    /// the render loop and crashes inside RealityKit.
     private func nukeAllNonBlocking(purgeCaches: Bool, removeAnchors: Bool, resetTracking: Bool) {
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            guard let self = self else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, !self.isDisposed else { return }
             _ = self.nukeAll(purgeCaches: purgeCaches, removeAnchors: removeAnchors, resetTracking: resetTracking)
         }
     }

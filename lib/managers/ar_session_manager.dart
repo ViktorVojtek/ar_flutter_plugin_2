@@ -328,15 +328,21 @@ class ARSessionManager {
 
   /// Dispose the AR view on the platforms to pause the scenes and disconnect the platform handlers.
   /// You should call this before removing the AR view to prevent out of memory erros
-  dispose() async {
+  ///
+  /// Returns what the platform reports it released (iOS: `anchorsReleased`,
+  /// `entitiesReleased`, `anchorsLeft`, `liveViews`), or null where it reports
+  /// nothing (Android).
+  Future<Map<String, dynamic>?> dispose() async {
+    Map<String, dynamic>? released;
     try {
-      await _channel.invokeMethod<void>("dispose");
+      released = await _channel.invokeMapMethod<String, dynamic>("dispose");
     } catch (e) {
       print(e);
     }
     // The handler holds this manager and its callbacks; a platform view is
     // never resurrected, so release them with the view.
     _channel.setMethodCallHandler(null);
+    return released;
   }
 
   /// Pause the AR session gracefully.
@@ -369,7 +375,9 @@ class ARSessionManager {
   /// pause operations before the OpenGL context is destroyed.
   /// 
   /// [delayMs] - milliseconds to wait between pause and dispose (default: 100ms)
-  Future<void> safeDispose({int delayMs = 100}) async {
+  ///
+  /// Returns what [dispose] returns.
+  Future<Map<String, dynamic>?> safeDispose({int delayMs = 100}) async {
     try {
       if (debug) {
         print('🛑 Safe dispose: pausing AR session...');
@@ -384,17 +392,18 @@ class ARSessionManager {
       if (debug) {
         print('🧹 Safe dispose: disposing AR session...');
       }
-      await dispose();
-      
+      final released = await dispose();
+
       if (debug) {
         print('✅ Safe dispose: complete');
       }
+      return released;
     } catch (e) {
       if (debug) {
         print('❌ Error during safe dispose: $e');
       }
       // Still try to dispose even if pause failed
-      await dispose();
+      return dispose();
     }
   }
 
