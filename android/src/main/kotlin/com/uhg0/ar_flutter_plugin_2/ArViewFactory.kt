@@ -13,6 +13,7 @@ import androidx.lifecycle.Lifecycle
 import io.flutter.plugin.common.BinaryMessenger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineExceptionHandler
 
@@ -171,15 +172,23 @@ object ArSessionCoordinator {
      * on its own. Measured 2026-10-26 on a POCO M3 Pro: a forced GC after ten
      * open/close cycles returned about 130 MB of native heap. So each AR
      * teardown asks for one GC, off the main thread, once the view's own
-     * cleanup has had a moment to finish.
+     * cleanup has had a moment to finish. A request that arrives while one is
+     * waiting moves the deadline: the pre-exit cleanup asks first, the view's
+     * dispose a moment later, and the GC has to come after the second.
      */
     private val teardownGcPending = AtomicBoolean(false)
+    private val teardownGcDueAt = AtomicLong(0)
 
     fun requestTeardownGc(delayMs: Long = 1_000) {
+        teardownGcDueAt.set(SystemClock.elapsedRealtime() + delayMs)
         if (!teardownGcPending.compareAndSet(false, true)) return
         Thread({
             try {
-                Thread.sleep(delayMs)
+                var wait = delayMs
+                while (wait > 0) {
+                    Thread.sleep(wait)
+                    wait = teardownGcDueAt.get() - SystemClock.elapsedRealtime()
+                }
                 val started = SystemClock.elapsedRealtime()
                 // Two passes: a Frame's finalizer keeps its Session reachable until
                 // the next collection, so one pass frees the frames, the second the session.

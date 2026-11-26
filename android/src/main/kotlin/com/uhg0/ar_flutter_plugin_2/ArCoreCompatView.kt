@@ -42,6 +42,7 @@ import io.github.sceneview.math.quaternion
 import io.github.sceneview.math.toColumnsFloatArray
 import io.github.sceneview.node.ModelNode
 import io.github.sceneview.node.Node
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +52,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.sqrt
 import kotlin.math.abs
@@ -78,6 +80,9 @@ class ArCoreCompatView(
 
     companion object {
         private const val TAG = "SceneViewCompat"
+
+        /** AR views created and not yet torn down; more than one after a close means a view outlived its screen. */
+        private val liveViewCount = AtomicInteger(0)
 
         // ── Lighting intensity caps ──────────────────────────────────────────
         // ARCore's ENVIRONMENTAL_HDR mode updates indirectLightEstimated and
@@ -137,6 +142,12 @@ class ArCoreCompatView(
     private val nodeRecords = ConcurrentHashMap<String, NodeRecord>()
     private val liveModelAssets: MutableSet<FilamentAsset> = ConcurrentHashMap.newKeySet()
 
+    // What this view freed while its Engine was alive (main thread only); reported at teardown.
+    private var nodesReleased = 0
+    private var anchorsReleased = 0
+    private var assetsReleased = 0
+    private var teardownReported = false
+
     private val seenPlanes = mutableSetOf<String>()
     private var environmentInitialized = false
     private var isDisposed = false
@@ -182,6 +193,7 @@ class ArCoreCompatView(
     private var maxPanDistanceMeters = 5.0f   // Maximum distance from camera for pan gestures (default 5m)
 
     init {
+        liveViewCount.incrementAndGet()
         // Check if we're reusing a cached SceneView from background transition
         if (cachedSceneViewArg != null) {
             Log.d(TAG, "♻️ REUSING cached SceneView - preserving AR session!")
@@ -233,7 +245,10 @@ class ArCoreCompatView(
                 // Session.finalize(), whose camera teardown can outlast the 10 s
                 // finalizer watchdog and kill the app (VDSK-583).
                 planeRenderer.isEnabled = true
-                onBeforeDestroy = { destroyNodesAndAnchors() }
+                onBeforeDestroy = {
+                    destroyNodesAndAnchors()
+                    reportTeardown()
+                }
             }
         }
         
@@ -251,9 +266,9 @@ class ArCoreCompatView(
                 androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
                     Log.d(TAG, "⏸️ App going to background - session will be paused by dispose()")
                 }
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> if (!isDisposed && !sessionDestroyed) {
                     Log.d(TAG, "▶️ App resumed from background - resuming session")
-                    
+
                     // Resume the AR session if it was paused
                     try {
                         sceneView.session?.resume()
@@ -899,7 +914,24 @@ class ArCoreCompatView(
     private fun destroyNodeAndModel(node: Node) {
         val assets = modelAssetsOf(node)
         runCatching { node.destroy() }
+        if (node is AnchorNode) anchorsReleased++ else nodesReleased++
         releaseModelAssets(assets)
+    }
+
+    /**
+     * One line per view, written from the teardown hook while the Engine is
+     * still alive, so the counts are what was really freed. The second caller
+     * (full dispose) only covers a view that never ran the hook.
+     */
+    private fun reportTeardown() {
+        if (teardownReported) return
+        teardownReported = true
+        Log.i(
+            TAG,
+            "AR view disposed: nodesReleased=$nodesReleased anchorsReleased=$anchorsReleased " +
+                "assetsReleased=$assetsReleased nodesLeft=${nodeRecords.size} anchorsLeft=${anchorRecords.size} " +
+                "assetsLeft=${liveModelAssets.size} liveViews=${liveViewCount.decrementAndGet()}"
+        )
     }
 
     private fun modelAssetsOf(node: Node): List<FilamentAsset> =
@@ -908,6 +940,7 @@ class ArCoreCompatView(
     private fun releaseModelAssets(assets: Collection<FilamentAsset>) {
         assets.filter(liveModelAssets::remove).forEach { asset ->
             runCatching { sceneView.modelLoader.destroyModel(asset) }
+            assetsReleased++
         }
     }
 
@@ -1087,6 +1120,8 @@ class ArCoreCompatView(
             // Unregister but don't destroy
             ArSessionCoordinator.unregisterView(this)
             removeLifecycleObserver()
+            // SceneView still destroys itself when it is detached; its session needs the same GC.
+            ArSessionCoordinator.requestTeardownGc()
             Log.d(TAG, "✅ Non-destructive dispose complete (new view owns resources)")
             return
         }
@@ -1201,6 +1236,7 @@ class ArCoreCompatView(
                             Log.w(TAG, "⚠️ SceneView destroy threw exception: ${e.message}")
                         }
                         
+                        reportTeardown()
                         Log.d(TAG, "✅ Disposal complete - all resources cleaned up")
                         ArSessionCoordinator.requestTeardownGc()
                         
@@ -1763,6 +1799,13 @@ class ArCoreCompatView(
                     sceneView.modelLoader.loadModelInstance(uri)
                         ?: throw IllegalArgumentException("Unable to load model: $uri")
                 }
+                // The screen can close while the model loads; a node added now would
+                // go into a scene nobody tears down any more.
+                if (isDisposed || engineGone()) {
+                    if (!engineGone()) runCatching { sceneView.modelLoader.destroyModel(modelInstance.asset) }
+                    result.error("CANCELLED", "View closed before the model was loaded", null)
+                    return@launch
+                }
                 liveModelAssets += modelInstance.asset
 
                 // Create and configure model node on main thread
@@ -1839,6 +1882,9 @@ class ArCoreCompatView(
                 nodeRecords[nodeId] = nodeRecord
 
                 result.success(nodeId)
+            } catch (e: CancellationException) {
+                result.error("CANCELLED", "View closed before the model was loaded", null)
+                throw e
             } catch (t: Throwable) {
                 Log.e(TAG, "Failed to add node $nodeId", t)
                 result.error("NODE_ERROR", t.message, null)
@@ -1859,6 +1905,7 @@ class ArCoreCompatView(
         
         // Defer destruction to ensure any in-flight gesture events complete
         sceneView?.post {
+            if (engineGone()) return@post
             runCatching {
                 destroyNodeAndModel(record.node)
             }.onFailure { e ->
@@ -1888,6 +1935,7 @@ class ArCoreCompatView(
         
         // Defer destruction to ensure any in-flight gesture events complete
         sceneView?.post {
+            if (engineGone()) return@post
             try {
                 // Destroy the node (SceneView handles resource cleanup)
                 destroyNodeAndModel(record.node)
@@ -2379,6 +2427,7 @@ class ArCoreCompatView(
         Log.d(TAG, "🔄 Soft reset session - removeAnchors: $removeAnchors, resetTracking: $resetTracking")
         
         uiHandler.post {
+            if (engineGone()) return@post
             try {
                 if (removeAnchors) {
                     // Clear all anchors
@@ -2437,6 +2486,7 @@ class ArCoreCompatView(
         Log.d(TAG, "💣 NUKE ALL - purgeCaches: $purgeCaches, removeAnchors: $removeAnchors, resetTracking: $resetTracking")
         
         uiHandler.post {
+            if (engineGone()) return@post
             try {
                 // Phase 1: Clear all nodes (deep cleanup)
                 Log.d(TAG, "Phase 1: Clearing nodes")
@@ -2491,11 +2541,11 @@ class ArCoreCompatView(
                     }
                 }
                 
-                // Phase 5: Clear caches and force GC
+                // Phase 5: SceneView manages its own caches; what is left is a GC,
+                // which must not run here on the UI thread (the app calls this on every AR exit).
                 if (purgeCaches) {
                     Log.d(TAG, "Phase 5: Purging caches")
-                    // SceneView manages its own caches, but we can suggest GC
-                    System.gc()
+                    ArSessionCoordinator.requestTeardownGc()
                 }
                 
                 Log.d(TAG, "✅ NUKE ALL complete")
@@ -2519,6 +2569,11 @@ class ArCoreCompatView(
             "isDisposed" to isDisposed,
             "nodeCount" to nodeRecords.size,
             "anchorCount" to anchorRecords.size,
+            "assetCount" to liveModelAssets.size,
+            "nodesReleased" to nodesReleased,
+            "anchorsReleased" to anchorsReleased,
+            "assetsReleased" to assetsReleased,
+            "liveViews" to liveViewCount.get(),
             "planeCount" to seenPlanes.size,
             "isSessionActive" to (sceneView.session != null),
             "isSessionTracking" to (sceneView.frame?.camera?.trackingState == TrackingState.TRACKING)
