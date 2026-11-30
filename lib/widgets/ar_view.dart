@@ -228,7 +228,10 @@ class ARView extends StatefulWidget {
 }
 
 class _ARViewState extends State<ARView> {
-  PermissionStatus _cameraPermission = PermissionStatus.denied;
+  // Null until the request answers: the "denied" prompt must not show meanwhile.
+  // On Android the platform view is created right after the answer and holds the
+  // main thread, so whatever was drawn before it stays on screen for that time.
+  PermissionStatus? _cameraPermission;
   bool showPlatformType;
   String permissionPromptDescription;
   String permissionPromptButtonText;
@@ -270,6 +273,8 @@ class _ARViewState extends State<ARView> {
   @override
   build(BuildContext context) {
     switch (_cameraPermission) {
+      case null:
+        return const SizedBox.expand();
       case (PermissionStatus
           .limited): //iOS-specific: permissions granted for this specific application
       case (PermissionStatus.granted):
