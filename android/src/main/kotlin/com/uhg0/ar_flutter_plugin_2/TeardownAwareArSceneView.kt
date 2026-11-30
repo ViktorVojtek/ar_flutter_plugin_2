@@ -58,7 +58,8 @@ internal class TeardownAwareArSceneView(
     }
 
     override fun destroy() {
-        if (!isDestroyed) {
+        val wasAlive = !isDestroyed
+        if (wasAlive) {
             onBeforeDestroy?.let { hook -> runCatching(hook).onFailure { Log.w(TAG, "AR teardown hook failed", it) } }
             onBeforeDestroy = null
             // SceneView 2.3.0: MaterialLoader builds its own UbershaderProvider, whose
@@ -78,6 +79,8 @@ internal class TeardownAwareArSceneView(
         val eglDrawSurface = EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW)
         val ownsCurrentContext = eglContext != EGL14.EGL_NO_CONTEXT && eglContext == sceneViewEglContext()
         super.destroy()
+        // The session, and its camera, closes on a worker thread from here on.
+        if (wasAlive) ArSessionCoordinator.noteSceneViewDestroyed()
         // SceneView destroys its EGL context but leaves it current on this thread and
         // never destroys the 1x1 pbuffer it made current, so the driver keeps both
         // (about 1 MB per view) until the process dies.

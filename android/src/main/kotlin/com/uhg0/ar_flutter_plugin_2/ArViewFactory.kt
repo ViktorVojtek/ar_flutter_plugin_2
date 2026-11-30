@@ -205,6 +205,20 @@ object ArSessionCoordinator {
         }, "ar-teardown-gc").apply { isDaemon = true }.start()
     }
 
+    // elapsedRealtime of the last ARSceneView destroy; 0 = none in this process.
+    private val sceneViewDestroyedAt = AtomicLong(0)
+
+    fun noteSceneViewDestroyed() {
+        sceneViewDestroyedAt.set(SystemClock.elapsedRealtime())
+    }
+
+    fun cameraReleaseWaitMs(): Long {
+        val destroyedAt = sceneViewDestroyedAt.get()
+        return CameraReleaseWait.millis(
+            if (destroyedAt == 0L) null else SystemClock.elapsedRealtime() - destroyedAt
+        )
+    }
+
     /**
      * Signal that the current view's synchronous cleanup (scope cancel + session pause)
      * has completed. Called from forceDisposeSync() at the end of its work.
@@ -725,7 +739,9 @@ class ArViewFactory(
 
     override fun create(context: Context, viewId: Int, args: Any?): PlatformView {
         Log.d(TAG, "🏭 Creating new AR view with id: $viewId")
-        
+        val startedAt = SystemClock.elapsedRealtime()
+        var cameraWaitMs = 0L
+
         // Mark that we're creating a new view - this prevents old views from doing destructive cleanup
         // Store the sequence number to assign to the new view
         val creationSequence = ArSessionCoordinator.markCreatingNewView()
@@ -746,15 +762,17 @@ class ArViewFactory(
             // This blocks until the old view is fully cleaned up
             ArSessionCoordinator.prepareForNewView()
             
-            // Extra delay to ensure camera resources are fully released
-            // This is necessary because camera release is async and may still be in progress
-            try {
-                Log.d(TAG, "⏳ Waiting for camera resources to fully release...")
-                Thread.sleep(300)
-            } catch (e: InterruptedException) {
-                // Ignore
+            // The previous view's camera may still be closing on its worker thread.
+            cameraWaitMs = ArSessionCoordinator.cameraReleaseWaitMs()
+            if (cameraWaitMs > 0) {
+                try {
+                    Thread.sleep(cameraWaitMs)
+                } catch (e: InterruptedException) {
+                    // Ignore
+                }
             }
         }
+        val viewStartedAt = SystemClock.elapsedRealtime()
         
         // Flutter passes context, we need to extract the ComponentActivity from it
         // The context might be wrapped, so we need to unwrap it
@@ -812,7 +830,13 @@ class ArViewFactory(
         // Clear the creating flag (view initialized will be called separately)
         ArSessionCoordinator.viewInitialized()
         
-        Log.d(TAG, "✅ AR view created and registered")
+        // All of it ran on the main thread: this is the stall at every AR open.
+        val now = SystemClock.elapsedRealtime()
+        Log.i(
+            TAG,
+            "AR view created in ${now - startedAt} ms (camera wait $cameraWaitMs ms, " +
+                "view ${now - viewStartedAt} ms, reused=${cachedSceneView != null})"
+        )
         return view
     }
 }
