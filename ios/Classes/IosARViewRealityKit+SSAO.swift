@@ -43,6 +43,13 @@ extension IosARViewRealityKit {
 
     @available(iOS 15.0, *)
     private func setupSSAOiOS15() {
+        // dispatchThreads needs non-uniform threadgroups (A11 GPU or newer); older
+        // GPUs abort the render thread on it, so they run without the post-process pass.
+        guard let device = MTLCreateSystemDefaultDevice(), device.supportsFamily(.apple4) else {
+            print("⚠️ SSAO: GPU without non-uniform threadgroups, skipping")
+            return
+        }
+
         print("🎨 SSAO: setting up Metal post-process pass...")
 
         // Generate hemisphere sample kernel (done once)
