@@ -33,8 +33,14 @@ extension IosARViewRealityKit {
             }
         }
 
-        if let floor = floors.max(by: { $0.area < $1.area }) { return floor.y }
-        if let lowest = others.filter({ $0.area >= 0.1 }).min(by: { $0.y < $1.y }) { return lowest.y }
+        if let floor = floors.max(by: { $0.area < $1.area }) {
+            print("📐 Floor: y=\(floor.y) from a floor plane, camera y=\(camera.y)")
+            return floor.y
+        }
+        if let lowest = others.filter({ $0.area >= 0.1 }).min(by: { $0.y < $1.y }) {
+            print("📐 Floor: y=\(lowest.y) from the lowest plane, camera y=\(camera.y)")
+            return lowest.y
+        }
 
         let query = ARRaycastQuery(
             origin: SIMD3<Float>(camera.x, camera.y, camera.z),
@@ -43,6 +49,7 @@ extension IosARViewRealityKit {
             alignment: .horizontal
         )
         if let hit = arView.session.raycast(query).first, hit.worldTransform.columns.3.y < highestFloorY {
+            print("📐 Floor: y=\(hit.worldTransform.columns.3.y) from a raycast, camera y=\(camera.y)")
             return hit.worldTransform.columns.3.y
         }
         return nil
