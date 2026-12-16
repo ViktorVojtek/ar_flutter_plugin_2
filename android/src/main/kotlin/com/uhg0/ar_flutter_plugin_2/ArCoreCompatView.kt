@@ -169,6 +169,8 @@ class ArCoreCompatView(
     private var panStartTouchY = 0f
     private var currentTouchX = 0f  // Track absolute touch position
     private var currentTouchY = 0f
+    private var lastPanTouchX = 0f  // Previous touch position, for nodes that move by finger delta
+    private var lastPanTouchY = 0f
     
     // Scale gesture blocking - store original scale to force reset
     private var originalScaleWhenBlocked: Scale? = null
@@ -329,6 +331,8 @@ class ArCoreCompatView(
                             panStartWorldPos = Position(node.worldPosition.x, node.worldPosition.y, node.worldPosition.z)
                             panStartTouchX = currentTouchX
                             panStartTouchY = currentTouchY
+                            lastPanTouchX = currentTouchX
+                            lastPanTouchY = currentTouchY
                             // Touch coordinates are tracked globally by container's touch listener
                             if (debugGesturesEnabled) {
                                 Log.d(TAG, "🔥 Pan started - Y=$panStartY, Touch: ($currentTouchX, $currentTouchY)")
@@ -356,10 +360,14 @@ class ArCoreCompatView(
                             }
                         }
                         
+                        // A hanging node keeps its height: it follows the finger instead of
+                        // snapping to whatever surface is under it.
+                        if (record.hangsFromCeiling) panHangingNode(record)
+
                         // Use ARCore hit testing to project touch position onto ANY detected plane
                         // This allows objects to snap to walls (vertical) or floors (horizontal)
                         // mimicking iOS behavior where objects automatically transition between surfaces
-                        val hitResult = sceneView.hitTestAR(
+                        val hitResult = if (record.hangsFromCeiling) null else sceneView.hitTestAR(
                             xPx = currentTouchX,
                             yPx = currentTouchY,
                             planeTypes = setOf(
@@ -439,7 +447,10 @@ class ArCoreCompatView(
                     if (node != null && record?.enablePan == true && record.anchorId != null) {
                         // Create new anchor at ModelNode's current world position
                         val session = sceneView.session
-                        if (session != null) {
+                        if (record.hangsFromCeiling) {
+                            val worldPos = record.node.worldPosition
+                            moveAttachmentTo(record, Position(worldPos.x, worldPos.y - record.pivotOffsetY, worldPos.z))
+                        } else if (session != null) {
                             try {
                                 val worldPos = node.worldPosition
                                 
@@ -1271,6 +1282,7 @@ class ArCoreCompatView(
                     result.error("NO_CAMERA", "AR camera not ready", null)
                 }
             }
+            "getFloorHeight" -> result.success(estimateFloorY())
             "getAnchorPose" -> {
                 val anchorId = (call.argument<String>("anchorId"))
                 val anchorPose = anchorId?.let { anchorRecords[it]?.anchor?.pose }
@@ -1677,6 +1689,17 @@ class ArCoreCompatView(
                 val anchorId = anchorData?.get("name") as? String
                 handleAddNode(args?.get("node"), anchorId, result)
             }
+            "setNodePlacement" -> {
+                val args = call.arguments as? Map<*, *>
+                val record = (args?.get("nodeId") as? String)?.let { nodeRecords[it] }
+                val worldY = (args?.get("worldY") as? Number)?.toFloat()
+                if (record != null && worldY != null && record.anchorId != null) {
+                    applyPlacement(record, args?.get("placement") == "ceiling", worldY)
+                    result.success(true)
+                } else {
+                    result.success(false)
+                }
+            }
             "removeNode" -> {
                 val name = (call.arguments as? Map<*, *>)?.get("name") as? String
                 if (name != null && removeNode(name)) {
@@ -1758,6 +1781,7 @@ class ArCoreCompatView(
         val enableRotation = nodeMap["enableRotationGestures"] as? Boolean ?: false
         val enableScale = nodeMap["enableScaleGestures"] as? Boolean ?: false  // Default: false (disabled)
         val centerOriginOnLoad = nodeMap["centerOriginOnLoad"] as? Boolean ?: true  // Default: true (fixes rotation jump)
+        val hangsFromCeiling = nodeMap["placement"] == "ceiling"
 
         val anchorRecord = anchorId?.let { anchorRecords[it] }
         if (anchorId != null && anchorRecord == null) {
@@ -1853,6 +1877,11 @@ class ArCoreCompatView(
                     
                     // Just add the child node
                     anchorRecord.node.addChildNode(modelNode)
+
+                    if (hangsFromCeiling) {
+                        modelNode.position = Position(0f, topOffsetY(modelNode), 0f)
+                        modelNode.isShadowCaster = false
+                    }
                     
                     Log.d(TAG, "✅ Configured model on anchor - AnchorNode: pos=$enablePan,rot=false | ModelNode: rot=$enableRotation, scale=DISABLED (nuclear fix), centerOrigin=$centerOriginOnLoad")
                 } else {
@@ -1877,7 +1906,9 @@ class ArCoreCompatView(
                     isTransformable = isTransformable,
                     enablePan = enablePan,
                     enableRotation = enableRotation,
-                    enableScale = enableScale  // Store scale gesture setting
+                    enableScale = enableScale,  // Store scale gesture setting
+                    hangsFromCeiling = hangsFromCeiling && anchorRecord != null,
+                    pivotOffsetY = if (hangsFromCeiling && anchorRecord != null) modelNode.position.y else 0f
                 )
                 nodeRecords[nodeId] = nodeRecord
 
@@ -1889,6 +1920,111 @@ class ArCoreCompatView(
                 Log.e(TAG, "Failed to add node $nodeId", t)
                 result.error("NODE_ERROR", t.message, null)
             }
+        }
+    }
+
+    /** Local Y that puts the top of the model's bounds on its anchor. */
+    private fun topOffsetY(node: ModelNode): Float =
+        -(node.center.y + node.halfExtent.y) * node.scale.y
+
+    /** World height of the floor under the camera, null while none is known. */
+    private fun estimateFloorY(): Double? = runCatching {
+        val session = sceneView.session ?: return@runCatching null
+        val cameraY = sceneView.frame?.camera?.pose?.ty() ?: return@runCatching null
+        session.getAllTrackables(Plane::class.java)
+            .filter { plane ->
+                plane.trackingState == TrackingState.TRACKING &&
+                    plane.subsumedBy == null &&
+                    plane.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
+                    plane.extentX * plane.extentZ >= 0.1f &&
+                    // A floor is well below a hand-held camera; anything closer is furniture.
+                    plane.centerPose.ty() < cameraY - 0.5f
+            }
+            .minOfOrNull { it.centerPose.ty() }
+            ?.toDouble()
+    }.getOrNull()
+
+    /**
+     * Moves an anchored node so that its attachment point (its origin, or the
+     * top of a hanging node) is at [attach]. The anchor is replaced so tracking
+     * keeps the node there; without a session the node is moved in place.
+     */
+    private fun moveAttachmentTo(record: NodeRecord, attach: Position) {
+        val anchorRec = record.anchorId?.let { anchorRecords[it] }
+        val newAnchor = anchorRec?.let { rec ->
+            runCatching {
+                sceneView.session?.createAnchor(
+                    Pose(floatArrayOf(attach.x, attach.y, attach.z), rec.anchor.pose.rotationQuaternion)
+                )
+            }.getOrNull()
+        }
+        if (anchorRec != null && newAnchor != null) {
+            anchorRec.anchor.detach()
+            anchorRec.anchor = newAnchor
+            anchorRec.node.anchor = newAnchor
+            record.node.position = Position(0f, record.pivotOffsetY, 0f)
+        } else {
+            record.node.worldPosition = Position(attach.x, attach.y + record.pivotOffsetY, attach.z)
+        }
+    }
+
+    /**
+     * Puts a node on the floor (its origin at [attachY]) or under the ceiling
+     * (the top of its bounds at [attachY]), keeping its horizontal position.
+     */
+    private fun applyPlacement(record: NodeRecord, ceiling: Boolean, attachY: Float) {
+        val world = record.node.worldPosition
+        record.hangsFromCeiling = ceiling
+        record.pivotOffsetY = if (ceiling) topOffsetY(record.node) else 0f
+        record.node.isShadowCaster = !ceiling
+        moveAttachmentTo(record, Position(world.x, attachY, world.z))
+        Log.d(TAG, "📐 Placement: ${record.id} → ${if (ceiling) "ceiling" else "floor"} at y=$attachY")
+    }
+
+    /**
+     * Pan step for a hanging node: the finger's movement since the last step,
+     * applied along the camera's horizontal right and forward at the node's
+     * height (the same mapping iOS uses).
+     */
+    private fun panHangingNode(record: NodeRecord) {
+        val camera = sceneView.frame?.camera ?: return
+        val metersPerPixel = 0.004f / sceneView.resources.displayMetrics.density
+        val dx = (currentTouchX - lastPanTouchX) * metersPerPixel
+        val dy = (currentTouchY - lastPanTouchY) * metersPerPixel
+        lastPanTouchX = currentTouchX
+        lastPanTouchY = currentTouchY
+
+        // The camera looks along -Z; keep the horizontal part.
+        val zAxis = camera.pose.zAxis
+        var forwardX = -zAxis[0]
+        var forwardZ = -zAxis[2]
+        val forwardLength = sqrt(forwardX * forwardX + forwardZ * forwardZ)
+        if (forwardLength > 0.001f) {
+            forwardX /= forwardLength
+            forwardZ /= forwardLength
+        } else {
+            forwardX = 0f
+            forwardZ = -1f
+        }
+        val rightX = -forwardZ
+        val rightZ = forwardX
+
+        val node = record.node
+        val position = node.worldPosition
+        // Above eye level a model moves down the screen as it moves away, so
+        // "finger up" brings it closer instead.
+        val centerY = position.y + node.center.y * node.scale.y
+        val forwardSign = if (centerY > camera.pose.ty()) -1f else 1f
+        val moved = Position(
+            position.x + rightX * dx - forwardX * dy * forwardSign,
+            position.y,
+            position.z + rightZ * dx - forwardZ * dy * forwardSign
+        )
+        val toCameraX = moved.x - camera.pose.tx()
+        val toCameraY = moved.y - camera.pose.ty()
+        val toCameraZ = moved.z - camera.pose.tz()
+        if (sqrt(toCameraX * toCameraX + toCameraY * toCameraY + toCameraZ * toCameraZ) <= maxPanDistanceMeters) {
+            node.worldPosition = moved
         }
     }
 
@@ -2599,7 +2735,9 @@ class ArCoreCompatView(
         val enablePan: Boolean,
         val enableRotation: Boolean,
         val enableScale: Boolean,  // Controls pinch/zoom gestures
-        var currentPlaneType: Plane.Type? = null  // Tracks current surface type (horizontal/vertical) during pan
+        var currentPlaneType: Plane.Type? = null,  // Tracks current surface type (horizontal/vertical) during pan
+        var hangsFromCeiling: Boolean = false,  // Top of the model on the anchor, panning keeps its height
+        var pivotOffsetY: Float = 0f  // Local Y that puts the attachment point on the anchor (0 for a floor node)
     )
 
     /**

@@ -1,0 +1,76 @@
+import 'package:ar_flutter_plugin_2/datatypes/node_types.dart';
+import 'package:ar_flutter_plugin_2/managers/ar_object_manager.dart';
+import 'package:ar_flutter_plugin_2/managers/ar_session_manager.dart';
+import 'package:ar_flutter_plugin_2/datatypes/config_planedetection.dart';
+import 'package:ar_flutter_plugin_2/models/ar_node.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  test('a node is a floor node unless told otherwise', () {
+    final node = ARNode(type: NodeType.webGLB, uri: 'https://x/m.glb');
+    expect(node.toMap()['placement'], 'floor');
+    expect(ARNode.fromMap(node.toMap()).placement, ARNodePlacement.floor);
+  });
+
+  test('a ceiling node says so on the channel and survives a round trip', () {
+    final node = ARNode(
+        type: NodeType.webGLB,
+        uri: 'https://x/m.glb',
+        placement: ARNodePlacement.ceiling);
+    expect(node.toMap()['placement'], 'ceiling');
+    expect(ARNode.fromMap(node.toMap()).placement, ARNodePlacement.ceiling);
+  });
+
+  test('setNodePlacement sends the node, the placement and the height',
+      () async {
+    const channel = MethodChannel('arobjects_7');
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final manager = ARObjectManager(7);
+    final moved = await manager.setNodePlacement('node-1',
+        placement: ARNodePlacement.ceiling, worldY: 1.25);
+
+    expect(moved, isTrue);
+    expect(calls.single.method, 'setNodePlacement');
+    expect(calls.single.arguments,
+        {'nodeId': 'node-1', 'placement': 'ceiling', 'worldY': 1.25});
+  });
+
+  test('setNodePlacement is false on a platform without it', () async {
+    final manager = ARObjectManager(8);
+    expect(
+        await manager.setNodePlacement('node-1',
+            placement: ARNodePlacement.floor, worldY: 0),
+        isFalse);
+  });
+
+  test('getFloorHeight is the platform answer, null when there is none',
+      () async {
+    const channel = MethodChannel('arsession_9');
+    double? answer = -1.31;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      return call.method == 'getFloorHeight' ? answer : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final manager = ARSessionManager(
+        9, _FakeContext(), PlaneDetectionConfig.horizontal);
+    expect(await manager.getFloorHeight(), -1.31);
+    answer = null;
+    expect(await manager.getFloorHeight(), isNull);
+  });
+}
+
+class _FakeContext extends Fake implements BuildContext {}

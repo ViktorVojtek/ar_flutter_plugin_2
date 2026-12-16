@@ -7,6 +7,11 @@ import 'package:json_annotation/json_annotation.dart';
 import 'dart:math' as math;
 import 'package:ar_flutter_plugin_2/datatypes/node_types.dart';
 
+/// Where a node belongs in the room.
+/// [floor]: the model's origin sits on the anchor and panning follows surfaces.
+/// [ceiling]: the model's top sits on the anchor and panning keeps its height.
+enum ARNodePlacement { floor, ceiling }
+
 /// ARNode is the model class for node-tree objects.
 /// It encapsulates the position, rotations, and other transforms of a node, which define a coordinate system.
 /// The coordinate systems of all the sub-nodes are relative to the one of their parent node.
@@ -26,6 +31,7 @@ class ARNode {
     this.enableRotationGestures = false,
     this.enableScaleGestures = false,
     this.centerOriginOnLoad = true,
+    this.placement = ARNodePlacement.floor,
   })  : name = name ?? UniqueKey().toString(),
         transformNotifier = ValueNotifier(createTransformMatrix(
             transformation, position, scale, rotation, eulerAngles)),
@@ -119,6 +125,11 @@ class ARNode {
   /// Default: true
   final bool centerOriginOnLoad;
 
+  /// Where the node belongs, see [ARNodePlacement]. [ARNodePlacement.ceiling]
+  /// applies to nodes added with a plane anchor.
+  /// Default: [ARNodePlacement.floor]
+  final ARNodePlacement placement;
+
   static const _matrixValueNotifierConverter = MatrixValueNotifierConverter();
 
   Map<String, dynamic> toMap() {
@@ -138,6 +149,7 @@ class ARNode {
         'enableRotationGestures': enableRotationGestures,
         'enableScaleGestures': enableScaleGestures,
         'centerOriginOnLoad': centerOriginOnLoad,
+        'placement': placement.name,
       }..removeWhere((String k, dynamic v) => v == null);
   }
 
@@ -152,7 +164,10 @@ class ARNode {
         enablePanGestures: map["enablePanGestures"] as bool? ?? false,
         enableRotationGestures: map["enableRotationGestures"] as bool? ?? false,
         enableScaleGestures: map["enableScaleGestures"] as bool? ?? false,
-        centerOriginOnLoad: map["centerOriginOnLoad"] as bool? ?? true);
+        centerOriginOnLoad: map["centerOriginOnLoad"] as bool? ?? true,
+        placement: map["placement"] == ARNodePlacement.ceiling.name
+            ? ARNodePlacement.ceiling
+            : ARNodePlacement.floor);
   }
 }
 

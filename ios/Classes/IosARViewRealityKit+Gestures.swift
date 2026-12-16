@@ -207,7 +207,12 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
                 // Calculate world-space movement:
                 // - Swipe right on screen (positive deltaX) = move right in world
                 // - Swipe up on screen (negative deltaY) = move forward in world
-                let worldMovement = cameraRight * deltaX - cameraForward * deltaY
+                // A hanging model above eye level moves down the screen as it
+                // moves away, so "finger up" brings it closer instead.
+                let forwardSign: Float =
+                    entity.components[CeilingPlacementComponent.self] != nil
+                        && entity.visualBounds(relativeTo: nil).center.y > cameraTransform.columns.3.y ? -1 : 1
+                let worldMovement = cameraRight * deltaX - cameraForward * deltaY * forwardSign
                 
                 // Apply movement in world space
                 entity.setPosition(originalPosition + worldMovement, relativeTo: nil)

@@ -65,6 +65,16 @@ class ARSessionManager {
     }
   }
 
+  /// Returns the world height of the floor under the camera, or null while
+  /// no floor has been detected.
+  Future<double?> getFloorHeight() async {
+    try {
+      return await _channel.invokeMethod<double>('getFloorHeight', {});
+    } catch (e) {
+      return null;
+    }
+  }
+
   /// Returns the given anchor pose in Matrix4 format with respect to the world coordinate system of the [ARView]
   Future<Matrix4?> getPose(ARAnchor anchor) async {
     try {

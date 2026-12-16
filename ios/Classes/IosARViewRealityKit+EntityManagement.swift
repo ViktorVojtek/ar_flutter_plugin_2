@@ -897,6 +897,7 @@ extension IosARViewRealityKit {
         // Parse node transform and scale
         let transformMatrix = dict_node["transformation"] as? [NSNumber]
         let scale = dict_node["scale"] as? Double
+        let hangsFromCeiling = dict_node["placement"] as? String == "ceiling"
         
         print("🔵 [ANCHOR] Starting async model load")
         
@@ -929,6 +930,11 @@ extension IosARViewRealityKit {
                     
                     // Apply IBL receiver so the entity receives custom HDR lighting
                     self.applyIBLReceiverIfNeeded(entity)
+
+                    if hangsFromCeiling {
+                        self.applyNodePlacement(
+                            entity, ceiling: true, worldY: anchorEntity.position(relativeTo: nil).y)
+                    }
                     
                     // Store reference
                     self.entityCollection[nodeId] = entity

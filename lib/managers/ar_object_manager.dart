@@ -430,6 +430,27 @@ class ARObjectManager {
     }
   }
 
+  /// Moves a placed node to the floor or the ceiling.
+  /// [worldY] is the world height of the surface it attaches to: the floor
+  /// under the model's origin, or the ceiling above the model's top. The
+  /// node keeps its horizontal position and rotation.
+  Future<bool> setNodePlacement(String nodeId,
+      {required ARNodePlacement placement, required double worldY}) async {
+    try {
+      final result = await _channel.invokeMethod<bool>('setNodePlacement', {
+        'nodeId': nodeId,
+        'placement': placement.name,
+        'worldY': worldY,
+      });
+      return result ?? false;
+    } catch (e) {
+      if (debug) {
+        print('Error in setNodePlacement: $e');
+      }
+      return false;
+    }
+  }
+
   // =================================================================
   // Height-Locked Panning Methods
   // =================================================================

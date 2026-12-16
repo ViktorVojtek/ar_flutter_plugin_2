@@ -256,6 +256,9 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
                 result(FlutterError(code: "NO_FRAME", message: "Camera pose not available", details: nil))
             }
             
+        case "getFloorHeight":
+            result(estimateFloorY().map { Double($0) })
+
         case "getAnchorPose":
             if let anchorId = arguments?["anchorId"] as? String,
                let anchor = anchorCollection[anchorId] {
@@ -632,6 +635,17 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
             selectedEntity = nil
             objectManagerChannel.invokeMethod("onSelectionChanged", arguments: nil)
             result(true)
+
+        case "setNodePlacement":
+            if let nodeId = arguments?["nodeId"] as? String,
+               let placement = arguments?["placement"] as? String,
+               let worldY = arguments?["worldY"] as? Double,
+               let entity = entityCollection[nodeId] {
+                applyNodePlacement(entity, ceiling: placement == "ceiling", worldY: Float(worldY))
+                result(true)
+            } else {
+                result(false)
+            }
             
         default:
             result(FlutterMethodNotImplemented)
