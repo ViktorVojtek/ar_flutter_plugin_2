@@ -455,7 +455,7 @@ extension IosARViewRealityKit {
         }
         
         // Enable interactions
-        entity.generateCollisionShapes(recursive: true)
+        generateTouchShapes(entity)
         
         // Cache the entity
         assetCache[uri] = entity
@@ -463,6 +463,28 @@ extension IosARViewRealityKit {
         return entity.clone(recursive: true)
     }
     
+    /// The collision shapes taps and drags are tested against. RealityKit
+    /// shrinks the generated shape of a mirrored part (a negative scale, as
+    /// some exporters write) to nothing, and such a model cannot be touched:
+    /// it gets one box around all of it instead.
+    func generateTouchShapes(_ entity: Entity) {
+        entity.generateCollisionShapes(recursive: true)
+
+        var mirrored = false
+        entity.visit { part in
+            if part.components.has(CollisionComponent.self),
+               part.transformMatrix(relativeTo: entity).determinant < 0 {
+                mirrored = true
+            }
+        }
+        guard mirrored else { return }
+
+        entity.visit { $0.components.remove(CollisionComponent.self) }
+        let bounds = entity.visualBounds(relativeTo: entity)
+        let box = ShapeResource.generateBox(size: bounds.extents).offsetBy(translation: bounds.center)
+        entity.components.set(CollisionComponent(shapes: [box]))
+    }
+
     /// Load USDZ entity asynchronously (NO SEMAPHORE!)
     private func loadUsdzEntityAsync(from url: URL, completion: @escaping (Result<Entity, Error>) -> Void) {
         print("🔵 [USDZ] Loading asynchronously from: \(url.lastPathComponent)")
@@ -479,7 +501,7 @@ extension IosARViewRealityKit {
                 },
                 receiveValue: { [weak self] entity in
                     print("✅ [USDZ] Load successful")
-                    entity.generateCollisionShapes(recursive: true)
+                    self?.generateTouchShapes(entity)
                     // Configure materials for proper transparency and PBR rendering
                     self?.configureEntityMaterials(entity)
                     completion(.success(entity))
