@@ -58,6 +58,7 @@ import kotlin.math.sqrt
 import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.tan
+import dev.romainguy.kotlin.math.Float4
 import dev.romainguy.kotlin.math.length
 
 /**
@@ -84,16 +85,10 @@ class ArCoreCompatView(
         /** AR views created and not yet torn down; more than one after a close means a view outlived its screen. */
         private val liveViewCount = AtomicInteger(0)
 
-        // ── Lighting intensity caps ──────────────────────────────────────────
-        // ARCore's ENVIRONMENTAL_HDR mode updates indirectLightEstimated and
-        // mainLightEstimatedNode every frame.  In bright outdoor/indoor scenes
-        // these values can reach 100,000+ lux, blowing out the top surfaces of
-        // models to solid white.  We cap them after SceneView's estimator has
-        // written the frame so ENVIRONMENTAL_HDR keeps working normally.
-        private const val MAX_INDIRECT_LIGHT_INTENSITY = 15_000f   // lux – IBL / ambient
-        private const val MAX_DIRECTIONAL_LIGHT_INTENSITY = 40_000f // lux – main sun light
-        // Only enforce caps every N frames to minimise Filament state writes
-        private const val LIGHT_CAP_FRAME_INTERVAL = 2
+        // Fixed lighting, in lux: the camera's light estimate is not applied
+        // to models (see useFixedLighting).
+        private const val INDIRECT_LIGHT_INTENSITY = 15_000f // image-based ambient light
+        private const val MAIN_LIGHT_INTENSITY = 10_000f     // white light from above
     }
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -151,8 +146,6 @@ class ArCoreCompatView(
     private val seenPlanes = mutableSetOf<String>()
     private var environmentInitialized = false
     private var isDisposed = false
-    // Frame counter used to throttle per-frame light-cap enforcement
-    private var lightCapFrameCount = 0
     
     // CRITICAL FIX: Track when the native session/engine has been destroyed
     // This prevents SIGSEGV crashes when calling session.pause() on a destroyed session
@@ -301,6 +294,8 @@ class ArCoreCompatView(
                 ArSessionCoordinator.suppressCameraRacesFor()
             }
         })
+
+        useFixedLighting()
 
         // Setup callbacks for BOTH new and reused SceneViews
         sceneView.apply {
@@ -2263,39 +2258,21 @@ class ArCoreCompatView(
         
         sendPlaneUpdates(frame)
         sendLightingUpdate(frame)
-        capLightIntensities()
     }
 
     /**
-     * Caps the per-frame light intensities produced by ARCore's ENVIRONMENTAL_HDR estimator.
-     *
-     * SceneView's ARLightEstimator writes [indirectLightEstimated] (IBL / spherical harmonics)
-     * and [mainLightEstimatedNode] (directional sun light) on every rendered frame.  In bright
-     * environments the estimator can push these past 100,000 lux, causing the top surfaces of
-     * models to blow out to solid white (#fff) and producing pink/purple fringing on metallic
-     * materials.  Capping here keeps ENVIRONMENTAL_HDR active and realistic while preventing
-     * overexposure.
+     * Models are lit the same wherever the camera looks. SceneView 2.3.0
+     * multiplies the main light by every ARCore light estimate in place (its
+     * base light and its estimated light are one node), so within a second the
+     * colour ran to a single channel and the upward faces of a model turned
+     * red, green or blue. No estimate is applied; the session still makes
+     * them, for the low-light warning.
      */
-    private fun capLightIntensities() {
-        // Throttle: skip frames to reduce Filament state-write overhead
-        if (lightCapFrameCount++ % LIGHT_CAP_FRAME_INTERVAL != 0) return
-
-        // 1. Cap IBL (ambient / indirect) light from ARCore spherical harmonics.
-        //    sceneView.indirectLightEstimated is the ENVIRONMENTAL_HDR-updated object;
-        //    sceneView.indirectLight is the static fallback we set from pdp-model-viewer.hdr.
-        sceneView.indirectLightEstimated?.let { ibl ->
-            if (ibl.intensity > MAX_INDIRECT_LIGHT_INTENSITY) {
-                ibl.intensity = MAX_INDIRECT_LIGHT_INTENSITY
-            }
-        }
-
-        // 2. Cap main directional / sun light from ARCore's main light estimate.
-        //    Upper model surfaces appear pure-white when this exceeds ~40,000 lux because
-        //    the directional light hits top-facing normals most directly.
-        sceneView.mainLightEstimatedNode?.let { lightNode ->
-            if (lightNode.intensity > MAX_DIRECTIONAL_LIGHT_INTENSITY) {
-                lightNode.intensity = MAX_DIRECTIONAL_LIGHT_INTENSITY
-            }
+    private fun useFixedLighting() {
+        sceneView.lightEstimator?.isEnabled = false
+        sceneView.mainLightNode?.apply {
+            color = Float4(1f, 1f, 1f, 1f)
+            intensity = MAIN_LIGHT_INTENSITY
         }
     }
 
@@ -2312,36 +2289,25 @@ class ArCoreCompatView(
             if (isDisposed) return@post
             
             runCatching {
-                // Load HDR environment with reduced intensity for softer, more natural lighting
-                // The old Sceneform implementation used AMBIENT_INTENSITY which was softer.
-                // We use a neutral HDR environment (pdp-model-viewer) instead of evening_meadow
-                // which had a blue/cool color cast from outdoor evening lighting.
+                // A neutral HDR environment (pdp-model-viewer); evening_meadow had a
+                // blue cast from outdoor evening light.
                 val environment = loader.createHDREnvironment(
                     assetFileLocation = "pdp-model-viewer.hdr",  // Neutral lighting, no blue tint
                     createSkybox = false  // Don't create skybox for AR (we want camera feed)
                 )
                 
                 environment?.let { env ->
-                    // Set static HDR as the initial fallback environment for the first few frames
-                    // before ARCore's ENVIRONMENTAL_HDR estimator provides valid data.
-                    // SceneView will progressively replace this with live ARCore environment probes.
                     sceneView.environment = env
-
-                    // Set a warmup intensity on the static IBL.  The sustained cap is applied
-                    // every frame in capLightIntensities() against indirectLightEstimated, which
-                    // is the ENVIRONMENTAL_HDR-updated object (separate from this static one).
                     sceneView.indirectLight?.let { light ->
-                        light.setIntensity(MAX_INDIRECT_LIGHT_INTENSITY)
+                        light.setIntensity(INDIRECT_LIGHT_INTENSITY)
                     }
 
-                    // Configure fixed camera exposure to prevent Filament's auto-exposure from
-                    // contributing to overbrightness on top of the light caps.
-                    // f/16 · 1/125 s · ISO 100 ≈ EV 14.6 — balanced for indoor and outdoor AR.
+                    // Fixed camera exposure, f/16 · 1/125 s · ISO 100 ≈ EV 14.6.
                     runCatching {
                         sceneView.cameraNode.setExposure(16f, 1f / 125f, 100f)
                     }
 
-                    Log.d(TAG, "✅ HDR environment loaded (warmup); per-frame caps active at IBL=${MAX_INDIRECT_LIGHT_INTENSITY} dir=${MAX_DIRECTIONAL_LIGHT_INTENSITY} lux")
+                    Log.d(TAG, "✅ HDR environment loaded; fixed lighting IBL=${INDIRECT_LIGHT_INTENSITY} main=${MAIN_LIGHT_INTENSITY} lux")
                 }
                 environmentInitialized = true
             }.onFailure { error ->
