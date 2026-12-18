@@ -41,6 +41,54 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
         return managed
     }
     
+    // MARK: - Pan under the finger
+
+    /// Where the entity's origin is on screen relative to the finger. Nil when
+    /// the entity cannot follow the finger: its origin is behind the camera, or
+    /// so close to eye level that every ray runs along its plane.
+    private func screenOffsetOfOrigin(_ entity: Entity, finger: CGPoint) -> CGPoint? {
+        guard let camera = arView.session.currentFrame?.camera else { return nil }
+        if case .notAvailable = camera.trackingState { return nil }
+        let origin = entity.position(relativeTo: nil)
+        if abs(origin.y - camera.transform.columns.3.y) < 0.2 { return nil }
+        let inCamera = camera.transform.inverse * SIMD4<Float>(origin.x, origin.y, origin.z, 1)
+        guard inCamera.z < -0.05, let point = arView.project(origin) else { return nil }
+        return CGPoint(x: point.x - finger.x, y: point.y - finger.y)
+    }
+
+    /// Pan step that keeps the entity under the finger: its origin goes where
+    /// the ray through the finger (shifted by the offset it had when the drag
+    /// began) meets the entity's own height. A fixed distance per point moved
+    /// a far model only a fraction of the finger's way, so it could hardly be
+    /// pushed away.
+    private func panUnderFinger() {
+        guard let entity = selectedEntity, let offset = panScreenOffset,
+              let camera = arView.session.currentFrame?.camera,
+              let ray = arView.ray(through: CGPoint(x: panTouchLocation.x + offset.x,
+                                                    y: panTouchLocation.y + offset.y))
+        else { return }
+        let eye = camera.transform.columns.3
+        let position = entity.position(relativeTo: nil)
+        let height = position.y - eye.y
+        let direction = ray.direction
+        let along = simd_length(SIMD2<Float>(direction.x, direction.z))
+        // Ground distance at which the entity is as far from the camera as a pan may take it.
+        let limit = max(0, maxPanDistanceMeters * maxPanDistanceMeters - height * height).squareRoot()
+        // A finger at the horizon or past it points at no place of the entity's
+        // height: the entity waits at the limit, in the finger's direction.
+        let reach = direction.y * height > 0 ? min(height / direction.y * along, limit) : limit
+        let target = along < 1e-6
+            ? SIMD3<Float>(eye.x, position.y, eye.z)
+            : SIMD3<Float>(eye.x + direction.x / along * reach, position.y, eye.z + direction.z / along * reach)
+        entity.setPosition(target, relativeTo: nil)
+    }
+
+    func endPanFollowing() {
+        panScreenOffset = nil
+        panUpdateSubscription?.cancel()
+        panUpdateSubscription = nil
+    }
+
     // MARK: - Gesture Setup
     
     func setupTapGesture() {
@@ -147,12 +195,23 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
         
         switch recognizer.state {
         case .began:
-            // Find entity at touch location
-            if let entity = arView.entity(at: location) {
+            // The drag belongs to the entity the finger went down on; by the
+            // time the recognizer begins, the finger has moved a few points.
+            let translation = recognizer.translation(in: arView)
+            let touchDown = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
+            if let entity = arView.entity(at: touchDown) {
                 let rootEntity = findManagedEntity(from: entity)
                 selectedEntity = rootEntity
+                recognizer.setTranslation(.zero, in: arView)
+                panTouchLocation = location
+                panScreenOffset = screenOffsetOfOrigin(rootEntity, finger: location)
+                if panScreenOffset != nil {
+                    // A held finger keeps its entity while the phone moves.
+                    panUpdateSubscription = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in
+                        self?.panUnderFinger()
+                    }
+                }
                 
-                let translation = recognizer.translation(in: arView)
                 let velocity = recognizer.velocity(in: arView)
                 
                 let panData: [String: Any] = [
@@ -179,8 +238,11 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
             let translation = recognizer.translation(in: arView)
             let velocity = recognizer.velocity(in: arView)
             
-            // Convert 2D pan to 3D movement on the horizontal (XZ) plane
-            if let camera = arView.session.currentFrame?.camera {
+            panTouchLocation = location
+            if panScreenOffset != nil {
+                panUnderFinger()
+            } else if let camera = arView.session.currentFrame?.camera {
+                // Convert 2D pan to 3D movement on the horizontal (XZ) plane
                 let cameraTransform = camera.transform
                 
                 // Get camera's forward direction projected onto horizontal plane
@@ -217,13 +279,13 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
                 // Apply movement in world space
                 entity.setPosition(originalPosition + worldMovement, relativeTo: nil)
                 
-                // Check distance from camera - clamp if too far
+                // Past the limit an entity can still be brought back, only not pushed further.
                 let cameraPosition = SIMD3<Float>(cameraTransform.columns.3.x, cameraTransform.columns.3.y, cameraTransform.columns.3.z)
                 let newPosition = entity.position(relativeTo: nil)
                 let distanceFromCamera = simd_distance(newPosition, cameraPosition)
                 
-                if distanceFromCamera > maxPanDistanceMeters {
-                    // Revert to original position - object too far
+                if distanceFromCamera > maxPanDistanceMeters
+                    && distanceFromCamera >= simd_distance(originalPosition, cameraPosition) {
                     entity.setPosition(originalPosition, relativeTo: nil)
                     if debugGesturesEnabled {
                         print("⚠️ Pan limited: distance \(distanceFromCamera)m exceeds max \(maxPanDistanceMeters)m")
@@ -272,6 +334,7 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
                 }
             }
             selectedEntity = nil
+            endPanFollowing()
             
         default:
             break

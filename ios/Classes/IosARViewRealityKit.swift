@@ -40,6 +40,11 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
     
     // Gesture management
     var selectedEntity: Entity?
+    // Where the dragged entity's origin was on screen relative to the finger;
+    // nil while the entity moves by the finger's delta instead.
+    var panScreenOffset: CGPoint?
+    var panTouchLocation: CGPoint = .zero
+    var panUpdateSubscription: Cancellable?
     var panGesture: UIPanGestureRecognizer?
     var rotationGesture: UIRotationGestureRecognizer?
     var pinchGesture: UIPinchGestureRecognizer?
@@ -220,6 +225,7 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
         rotationGesture = nil
         pinchGesture = nil
         selectedEntity = nil
+        endPanFollowing()
 
         stopLightingMonitoring()
         cleanupEnhancedLighting()
