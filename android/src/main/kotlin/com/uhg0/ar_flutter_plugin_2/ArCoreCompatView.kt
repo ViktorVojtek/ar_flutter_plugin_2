@@ -158,6 +158,9 @@ class ArCoreCompatView(
     // Manual pan gesture tracking (bypassing SceneView's failing hit test system)
     private var touchDownNode: Node? = null  // Node under the finger when it went down
     private var panRecord: NodeRecord? = null  // Node being dragged
+    // Where the dragged node's origin was on screen relative to the finger;
+    // null while the node moves by the finger's delta instead.
+    private var panScreenOffset: FloatArray? = null
     private var currentTouchX = 0f  // Track absolute touch position
     private var currentTouchY = 0f
     private var lastPanTouchX = 0f  // Previous touch position, for nodes that move by finger delta
@@ -326,6 +329,7 @@ class ArCoreCompatView(
                     panRecord?.let {
                         lastPanTouchX = currentTouchX
                         lastPanTouchY = currentTouchY
+                        panScreenOffset = screenOffsetOfOrigin(it)
                         handleGestureEvent("onPanStart", it.node)
                     }
                 },
@@ -336,13 +340,14 @@ class ArCoreCompatView(
                         // A node keeps its height while it is dragged. Following the
                         // surface under the finger lifted a model onto a table, a
                         // sofa or a stray feature point, and left it there.
-                        panAtOwnHeight(record)
+                        panStep(record)
                         handleGestureEvent("onPanChange", record.node)
                     }
                 },
                 onMoveEnd = { _: MoveGestureDetector, _: MotionEvent, _: Node? ->
                     val record = panRecord?.takeIf { nodeRecords[it.id] === it }
                     panRecord = null
+                    panScreenOffset = null
                     if (!isDisposed && record != null) {
                         // Re-anchor where the node was dropped, keeping the anchor's rotation.
                         val worldPos = record.node.worldPosition
@@ -1816,10 +1821,90 @@ class ArCoreCompatView(
         Log.d(TAG, "📐 Placement: ${record.id} → ${if (ceiling) "ceiling" else "floor"} at y=$attachY")
     }
 
+    private fun panStep(record: NodeRecord) {
+        val offset = panScreenOffset
+        if (offset != null) panUnderFinger(record, offset) else panAtOwnHeight(record)
+    }
+
+    /** Projection × view of the AR camera, as it is drawn on screen. */
+    private fun viewProjection(camera: com.google.ar.core.Camera): FloatArray {
+        val projection = FloatArray(16)
+        val view = FloatArray(16)
+        camera.getProjectionMatrix(projection, 0, 0.1f, 100f)
+        camera.getViewMatrix(view, 0)
+        return FloatArray(16).also { android.opengl.Matrix.multiplyMM(it, 0, projection, 0, view, 0) }
+    }
+
     /**
-     * Pan step: the finger's movement since the last step, applied along the
-     * camera's horizontal right and forward at the node's height (the same
-     * mapping iOS uses).
+     * Where the node's origin is on screen relative to the finger. Null when the
+     * node cannot follow the finger: its origin is behind the camera, or so
+     * close to eye level that every ray runs along its plane.
+     */
+    private fun screenOffsetOfOrigin(record: NodeRecord): FloatArray? {
+        val camera = sceneView.frame?.camera ?: return null
+        if (camera.trackingState != TrackingState.TRACKING) return null
+        val origin = record.node.worldPosition
+        if (abs(origin.y - camera.pose.ty()) < 0.2f) return null
+        val clip = FloatArray(4)
+        android.opengl.Matrix.multiplyMV(
+            clip, 0, viewProjection(camera), 0, floatArrayOf(origin.x, origin.y, origin.z, 1f), 0
+        )
+        if (clip[3] < 0.05f) return null
+        val x = (clip[0] / clip[3] + 1f) / 2f * sceneView.width
+        val y = (1f - clip[1] / clip[3]) / 2f * sceneView.height
+        return floatArrayOf(x - currentTouchX, y - currentTouchY)
+    }
+
+    /**
+     * Pan step that keeps the node under the finger: its origin goes where the
+     * ray through the finger (shifted by [offset]) meets the node's own height.
+     * A fixed distance per pixel moved a far model only a fraction of the
+     * finger's way, so it could hardly be pushed away.
+     */
+    private fun panUnderFinger(record: NodeRecord, offset: FloatArray) {
+        val camera = sceneView.frame?.camera ?: return
+        if (camera.trackingState != TrackingState.TRACKING || sceneView.width == 0 || sceneView.height == 0) return
+        val inverse = FloatArray(16)
+        if (!android.opengl.Matrix.invertM(inverse, 0, viewProjection(camera), 0)) return
+        val point = floatArrayOf(
+            2f * (currentTouchX + offset[0]) / sceneView.width - 1f,
+            1f - 2f * (currentTouchY + offset[1]) / sceneView.height,
+            -1f,
+            1f
+        )
+        val near = FloatArray(4)
+        val far = FloatArray(4)
+        android.opengl.Matrix.multiplyMV(near, 0, inverse, 0, point, 0)
+        point[2] = 1f
+        android.opengl.Matrix.multiplyMV(far, 0, inverse, 0, point, 0)
+        val dirX = far[0] / far[3] - near[0] / near[3]
+        val dirY = far[1] / far[3] - near[1] / near[3]
+        val dirZ = far[2] / far[3] - near[2] / near[3]
+
+        val node = record.node
+        val position = node.worldPosition
+        val height = position.y - camera.pose.ty()
+        val along = sqrt(dirX * dirX + dirZ * dirZ)
+        // Ground distance at which the node is as far from the camera as a pan may take it.
+        val limit = sqrt(max(0f, maxPanDistanceMeters * maxPanDistanceMeters - height * height))
+        // A finger at the horizon or past it points at no place of the node's
+        // height: the node waits at the limit, in the finger's direction.
+        val reach = if (dirY * height > 0f) minOf(height / dirY * along, limit) else limit
+        node.worldPosition = if (along < 1e-6f) {
+            Position(camera.pose.tx(), position.y, camera.pose.tz())
+        } else {
+            Position(
+                camera.pose.tx() + dirX / along * reach,
+                position.y,
+                camera.pose.tz() + dirZ / along * reach
+            )
+        }
+    }
+
+    /**
+     * Pan step for a node that cannot follow the finger: the finger's movement
+     * since the last step, applied along the camera's horizontal right and
+     * forward at the node's height (the same mapping iOS uses).
      */
     private fun panAtOwnHeight(record: NodeRecord) {
         val camera = sceneView.frame?.camera ?: return
@@ -2052,7 +2137,12 @@ class ArCoreCompatView(
         if (!environmentInitialized) {
             initializeDefaultEnvironment()
         }
-        
+
+        // A held finger keeps its node while the phone moves.
+        if (panScreenOffset != null) {
+            panRecord?.takeIf { nodeRecords[it.id] === it }?.let(::panStep)
+        }
+
         // 🔥 CRITICAL: Per-frame scale enforcement during rotation
         // SceneView applies scale changes AFTER our gesture callbacks, so we must
         // enforce scale on every frame while rotation is active
