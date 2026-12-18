@@ -156,10 +156,8 @@ class ArCoreCompatView(
     private var creationSequence: Long = 0L
     
     // Manual pan gesture tracking (bypassing SceneView's failing hit test system)
-    private var panStartY = 0f
-    private var panStartWorldPos: Position? = null
-    private var panStartTouchX = 0f
-    private var panStartTouchY = 0f
+    private var touchDownNode: Node? = null  // Node under the finger when it went down
+    private var panRecord: NodeRecord? = null  // Node being dragged
     private var currentTouchX = 0f  // Track absolute touch position
     private var currentTouchY = 0f
     private var lastPanTouchX = 0f  // Previous touch position, for nodes that move by finger delta
@@ -315,53 +313,42 @@ class ArCoreCompatView(
                         }
                     }
                 },
-                onMoveBegin = { detector: MoveGestureDetector, event: MotionEvent, node: Node? ->
-                    if (isDisposed) {
-                        false
-                    } else {
-                        val record = node?.let(::findNodeRecord)
-                        if (node != null && record?.enablePan == true && record.anchorId != null) {
-                            // Store initial world Y for height-locked panning AND initial position
-                            panStartY = node.worldPosition.y
-                            panStartWorldPos = Position(node.worldPosition.x, node.worldPosition.y, node.worldPosition.z)
-                            panStartTouchX = currentTouchX
-                            panStartTouchY = currentTouchY
-                            lastPanTouchX = currentTouchX
-                            lastPanTouchY = currentTouchY
-                            // Touch coordinates are tracked globally by container's touch listener
-                            if (debugGesturesEnabled) {
-                                Log.d(TAG, "🔥 Pan started - Y=$panStartY, Touch: ($currentTouchX, $currentTouchY)")
-                            }
-                            handleGestureEvent("onPanStart", node)
-                            true
-                        } else false
+                onDown = { _: MotionEvent, node: Node? ->
+                    touchDownNode = node
+                },
+                onMoveBegin = { _: MoveGestureDetector, _: MotionEvent, _: Node? ->
+                    // The drag belongs to the node the finger went down on. SceneView
+                    // reports the node under the finger once its drag threshold is
+                    // crossed, and by then the finger can be off the model, or on
+                    // another one.
+                    val record = if (isDisposed) null else touchDownNode?.let(::findNodeRecord)
+                    panRecord = record?.takeIf { it.enablePan && it.anchorId != null }
+                    panRecord?.let {
+                        lastPanTouchX = currentTouchX
+                        lastPanTouchY = currentTouchY
+                        handleGestureEvent("onPanStart", it.node)
                     }
                 },
-                onMove = { detector: MoveGestureDetector, event: MotionEvent, node: Node? ->
-                    if (isDisposed) {
-                        false
-                    } else {
-                    val record = node?.let(::findNodeRecord)
-                    if (node != null && record?.enablePan == true && record.anchorId != null && panStartWorldPos != null) {
+                onMove = { _: MoveGestureDetector, _: MotionEvent, _: Node? ->
+                    // The node can be removed while it is dragged.
+                    val record = panRecord?.takeIf { nodeRecords[it.id] === it }
+                    if (!isDisposed && record != null) {
                         // A node keeps its height while it is dragged. Following the
                         // surface under the finger lifted a model onto a table, a
                         // sofa or a stray feature point, and left it there.
                         panAtOwnHeight(record)
-
-                        handleGestureEvent("onPanChange", node)
-                        true
-                    } else false
+                        handleGestureEvent("onPanChange", record.node)
                     }
                 },
-                onMoveEnd = { detector: MoveGestureDetector, event: MotionEvent, node: Node? ->
-                    val record = node?.let(::findNodeRecord)
-                    if (node != null && record?.enablePan == true && record.anchorId != null) {
+                onMoveEnd = { _: MoveGestureDetector, _: MotionEvent, _: Node? ->
+                    val record = panRecord?.takeIf { nodeRecords[it.id] === it }
+                    panRecord = null
+                    if (!isDisposed && record != null) {
                         // Re-anchor where the node was dropped, keeping the anchor's rotation.
                         val worldPos = record.node.worldPosition
                         moveAttachmentTo(record, Position(worldPos.x, worldPos.y - record.pivotOffsetY, worldPos.z))
-                        handleGestureEnd("onPanEnd", node)
-                        true
-                    } else false
+                        handleGestureEnd("onPanEnd", record.node)
+                    }
                 },
                 onRotateBegin = { _: RotateGestureDetector, _: MotionEvent, node: Node? ->
                     val record = node?.let(::findNodeRecord)
@@ -1868,10 +1855,15 @@ class ArCoreCompatView(
             position.y,
             position.z + rightZ * dx - forwardZ * dy * forwardSign
         )
-        val toCameraX = moved.x - camera.pose.tx()
-        val toCameraY = moved.y - camera.pose.ty()
-        val toCameraZ = moved.z - camera.pose.tz()
-        if (sqrt(toCameraX * toCameraX + toCameraY * toCameraY + toCameraZ * toCameraZ) <= maxPanDistanceMeters) {
+        fun distanceToCamera(p: Position): Float {
+            val x = p.x - camera.pose.tx()
+            val y = p.y - camera.pose.ty()
+            val z = p.z - camera.pose.tz()
+            return sqrt(x * x + y * y + z * z)
+        }
+        // Past the limit a node can still be brought back, only not pushed further.
+        val distance = distanceToCamera(moved)
+        if (distance <= maxPanDistanceMeters || distance < distanceToCamera(position)) {
             node.worldPosition = moved
         }
     }
