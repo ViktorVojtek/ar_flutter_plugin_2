@@ -70,6 +70,14 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
     var bloomHalfTex1: MTLTexture?   // extract result / final blurred bloom
     var bloomHalfTex2: MTLTexture?   // horizontal-blur scratch
 
+    // Where the camera is and at what heights models stand, for the post-process
+    // to leave the real surface under a model alone. Written on the main thread
+    // every frame, read by the render callback.
+    let ssaoGroundLock = NSLock()
+    var ssaoGroundUpRow = SIMD4<Float>(0, 1, 0, 0)
+    var ssaoGroundHeights: [Float] = []
+    var ssaoGroundSubscription: Cancellable?
+
     // Configurable gesture settings (set at init time only)
     var debugGesturesEnabled = false  // Enable verbose gesture logging for development
     var maxPanDistanceMeters: Float = 5.0  // Maximum distance from camera for pan gestures (default 5m)

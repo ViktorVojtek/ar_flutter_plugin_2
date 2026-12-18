@@ -16,6 +16,11 @@ import Foundation
 //   2. ssaoBlurAndComposite kernel depth-blurs the raw AO (5×5, edge-aware)
 //      and multiplies it into the source colour, writing to targetColorTexture.
 //
+// Only the models are touched. The camera image passes through unchanged, and
+// so does the surface a model stands on: RealityKit draws an invisible shadow
+// receiver there that has depth, and grading it showed as a rectangle of
+// different contrast on the real floor.
+//
 // On iOS < 15 this extension compiles but setupSSAO() is a no-op, so the
 // rest of the app is unaffected.
 
@@ -68,6 +73,10 @@ extension IosARViewRealityKit {
             self.applySSAOPostProcess(context: context)
         }
 
+        ssaoGroundSubscription = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in
+            self?.refreshSSAOGround()
+        }
+
         ssaoEnabled = true
         print("✅ SSAO: renderCallbacks registered (prepareWithDevice + postProcess)")
     }
@@ -77,6 +86,8 @@ extension IosARViewRealityKit {
         // Unregister callbacks so they don't fire after disposal
         arView.renderCallbacks.prepareWithDevice = nil
         arView.renderCallbacks.postProcess = nil
+        ssaoGroundSubscription?.cancel()
+        ssaoGroundSubscription = nil
 
         ssaoEnabled = false
         ssaoComputePipeline = nil
@@ -89,6 +100,32 @@ extension IosARViewRealityKit {
         bloomHalfTex1 = nil
         bloomHalfTex2 = nil
         print("🧹 SSAO: pipelines and callbacks cleared")
+    }
+
+    // MARK: - Ground under the models
+
+    /// The world heights models stand at, and the row of the camera transform
+    /// that turns a view-space point into its world height.
+    private func refreshSSAOGround() {
+        let cameraToWorld = arView.cameraTransform.matrix
+        let upRow = SIMD4<Float>(cameraToWorld.columns.0.y, cameraToWorld.columns.1.y,
+                                 cameraToWorld.columns.2.y, cameraToWorld.columns.3.y)
+
+        // The receiver lies under the model: at its origin, or at its lowest point
+        // when the file's origin is not at its base.
+        var heights: [Float] = []
+        for entity in entityCollection.values {
+            for y in [entity.position(relativeTo: nil).y, entity.visualBounds(relativeTo: nil).min.y]
+            where y.isFinite && heights.count < kSSAOGroundHeightCount
+                && !heights.contains(where: { abs($0 - y) < 0.002 }) {
+                heights.append(y)
+            }
+        }
+
+        ssaoGroundLock.lock()
+        ssaoGroundUpRow = upRow
+        ssaoGroundHeights = heights
+        ssaoGroundLock.unlock()
     }
 
     // MARK: - Pipeline Setup
@@ -247,6 +284,22 @@ extension IosARViewRealityKit {
         var projMatrix    = context.projection
         var invProjMatrix = simd_inverse(context.projection)
 
+        // --- Ground under the models (see refreshSSAOGround) ---
+        ssaoGroundLock.lock()
+        let groundUpRow = ssaoGroundUpRow
+        let groundHeights = ssaoGroundHeights
+        ssaoGroundLock.unlock()
+        var paddedHeights = groundHeights + [Float](repeating: 0, count: kSSAOGroundHeightCount - groundHeights.count)
+        var groundParams = SSAOGroundParams(
+            invProj:   invProjMatrix,
+            upRow:     groundUpRow,
+            heightsA:  SIMD4<Float>(paddedHeights[0], paddedHeights[1], paddedHeights[2], paddedHeights[3]),
+            heightsB:  SIMD4<Float>(paddedHeights[4], paddedHeights[5], paddedHeights[6], paddedHeights[7]),
+            count:     Int32(groundHeights.count),
+            tolerance: 0.012,   // 12 mm either side of the surface
+            pad:       .zero
+        )
+
         // --- Sample kernel: flat array of SIMD4<Float> ---
         var kernel = ssaoSampleKernel  // [SIMD4<Float>], 32 elements
 
@@ -323,6 +376,7 @@ extension IosARViewRealityKit {
             encoder.setTexture(targetTex,    index: 2)
             encoder.setTexture(depthTex,     index: 3)
             encoder.setTexture(bloomFinalTex ?? bloomHalfTex1, index: 4)  // nil-safe: kernel clamps to 0 if black
+            encoder.setBytes(&groundParams, length: MemoryLayout<SSAOGroundParams>.stride, index: 0)
 
             encoder.dispatchThreads(threadGridSize, threadsPerThreadgroup: threadGroupSize)
             encoder.endEncoding()
@@ -381,6 +435,22 @@ struct SSAOScalarParams {
     var pad:         SIMD2<Float>   // 8 bytes  — alignment padding
 }
 
+// MARK: - SSAOGroundParams (must match Metal struct layout byte-for-byte)
+
+let kSSAOGroundHeightCount = 8
+
+/// Mirror of `SSAOGroundParams` in the embedded Metal source.
+/// Total: 64 + 16 + 16 + 16 + 4 + 4 + 8 = 128 bytes.
+struct SSAOGroundParams {
+    var invProj:   simd_float4x4   // 64 bytes — clip → view
+    var upRow:     SIMD4<Float>    // 16 bytes — world height of a view point p = dot(xyz, p) + w
+    var heightsA:  SIMD4<Float>    // 16 bytes — world heights models stand at, first four
+    var heightsB:  SIMD4<Float>    // 16 bytes — the next four
+    var count:     Int32           // 4 bytes  — how many heights are set
+    var tolerance: Float           // 4 bytes  — metres either side of a height
+    var pad:       SIMD2<Float>    // 8 bytes  — alignment padding
+}
+
 // MARK: - Embedded Metal Source
 
 /// The Metal shader source for SSAO, embedded so it can be compiled at runtime
@@ -396,6 +466,16 @@ struct SSAOScalarParams {
     float  intensity;
     int    sampleCount;
     float2 pad;
+};
+
+struct SSAOGroundParams {
+    float4x4 invProj;
+    float4   upRow;
+    float4   heightsA;
+    float4   heightsB;
+    int      count;
+    float    tolerance;
+    float2   pad;
 };
 
 // 4×4 baked TBN rotation table: 16 unit vectors spread evenly around the circle
@@ -523,12 +603,25 @@ kernel void ssaoCompute(
     ssaoOut.write(float4(aoValue, aoValue, aoValue, 1.0f), gid);
 }
 
+// True for a pixel of the surface a model stands on: RealityKit's invisible
+// shadow receiver has depth there, but what the pixel shows is the real floor.
+static inline bool isGroundUnderModel(float depth, float2 ndc, constant SSAOGroundParams& ground) {
+    float3 viewPos = viewPosFromDepth(depth, ndc, ground.invProj);
+    float  height  = dot(ground.upRow.xyz, viewPos) + ground.upRow.w;
+    for (int i = 0; i < ground.count; ++i) {
+        float surface = i < 4 ? ground.heightsA[i] : ground.heightsB[i - 4];
+        if (abs(height - surface) < ground.tolerance) return true;
+    }
+    return false;
+}
+
 kernel void ssaoBlurAndComposite(
     texture2d<float, access::read>  ssaoTex   [[ texture(0) ]],
     texture2d<float, access::read>  colorTex  [[ texture(1) ]],
     texture2d<float, access::write> targetTex [[ texture(2) ]],
     texture2d<float, access::read>  depthTex  [[ texture(3) ]],
     texture2d<float, access::read>  bloomTex  [[ texture(4) ]],
+    constant SSAOGroundParams&      ground    [[ buffer(0) ]],
     uint2                           gid       [[ thread_position_in_grid ]])
 {
     uint W = colorTex.get_width();
@@ -538,8 +631,11 @@ kernel void ssaoBlurAndComposite(
     float4 color       = colorTex.read(gid);
     float  centerDepth = depthTex.read(gid).r;
 
-    // --- AO + contrast lift: only for pixels with virtual geometry depth ---
-    if (centerDepth > 0.001f) {
+    // --- AO + contrast lift: only for pixels of a model ---
+    // Everything else is the real world and is written back as it came: the
+    // camera image (no depth) and the surface under a model (receiver depth).
+    float2 ndc = pixelToNDC(float2(gid) + 0.5f, float2(float(W), float(H)));
+    if (centerDepth > 0.001f && !isGroundUnderModel(centerDepth, ndc, ground)) {
         // 7×7 depth-aware Gaussian bilateral blur (sigma = 2.0).
         float aoSum     = 0.0f;
         float weightSum = 0.0f;
@@ -599,10 +695,6 @@ kernel void ssaoBlurAndComposite(
         const float kBloomStrength = 0.18f;
         float4 bloom = bloomTex.read(gid / 2);
         color.rgb = min(color.rgb + bloom.rgb * (kBloomStrength * surfaceWeight), 1.0f);
-    } else {
-        // Camera passthrough: 30% ACES blend adds just enough contrast to
-        // prevent a brightness seam, without over-processing the sRGB camera feed.
-        color.rgb = mix(color.rgb, ACESFilm(color.rgb), 0.3f);
     }
 
     targetTex.write(color, gid);
