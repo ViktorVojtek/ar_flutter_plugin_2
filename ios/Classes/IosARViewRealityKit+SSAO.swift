@@ -16,10 +16,11 @@ import Foundation
 //   2. ssaoBlurAndComposite kernel depth-blurs the raw AO (5×5, edge-aware)
 //      and multiplies it into the source colour, writing to targetColorTexture.
 //
-// Only the models are touched. The camera image passes through unchanged, and
-// so does the surface a model stands on: RealityKit draws an invisible shadow
-// receiver there that has depth, and grading it showed as a rectangle of
-// different contrast on the real floor.
+// Only the models are touched: a pixel is graded when the point it shows
+// lies inside the box of a placed model. The camera image passes through
+// unchanged, and so does the floor: RealityKit draws an invisible shadow
+// receiver over the detected floor plane that has depth, and grading it showed
+// as a rectangle of different contrast on the real floor.
 //
 // On iOS < 15 this extension compiles but setupSSAO() is a no-op, so the
 // rest of the app is unaffected.
@@ -73,8 +74,8 @@ extension IosARViewRealityKit {
             self.applySSAOPostProcess(context: context)
         }
 
-        ssaoGroundSubscription = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in
-            self?.refreshSSAOGround()
+        ssaoModelSubscription = arView.scene.subscribe(to: SceneEvents.Update.self) { [weak self] _ in
+            self?.refreshSSAOModelBoxes()
         }
 
         ssaoEnabled = true
@@ -86,8 +87,8 @@ extension IosARViewRealityKit {
         // Unregister callbacks so they don't fire after disposal
         arView.renderCallbacks.prepareWithDevice = nil
         arView.renderCallbacks.postProcess = nil
-        ssaoGroundSubscription?.cancel()
-        ssaoGroundSubscription = nil
+        ssaoModelSubscription?.cancel()
+        ssaoModelSubscription = nil
 
         ssaoEnabled = false
         ssaoComputePipeline = nil
@@ -102,30 +103,31 @@ extension IosARViewRealityKit {
         print("🧹 SSAO: pipelines and callbacks cleared")
     }
 
-    // MARK: - Ground under the models
+    // MARK: - Where the models are
 
-    /// The world heights models stand at, and the row of the camera transform
-    /// that turns a view-space point into its world height.
-    private func refreshSSAOGround() {
-        let cameraToWorld = arView.cameraTransform.matrix
-        let upRow = SIMD4<Float>(cameraToWorld.columns.0.y, cameraToWorld.columns.1.y,
-                                 cameraToWorld.columns.2.y, cameraToWorld.columns.3.y)
+    /// The world boxes of the placed models and the camera's world transform,
+    /// read on the main thread for the post-process pass, which runs off it.
+    private func refreshSSAOModelBoxes() {
+        // The floor under a model is not the model. The receiver lies on the
+        // detected plane, at the model's base or just under it (the app places
+        // a model 1 cm above the plane), so the box starts above its own bottom.
+        let floorMargin: Float = 0.015
+        let sideMargin: Float = 0.01
 
-        // The receiver lies under the model: at its origin, or at its lowest point
-        // when the file's origin is not at its base.
-        var heights: [Float] = []
-        for entity in entityCollection.values {
-            for y in [entity.position(relativeTo: nil).y, entity.visualBounds(relativeTo: nil).min.y]
-            where y.isFinite && heights.count < kSSAOGroundHeightCount
-                && !heights.contains(where: { abs($0 - y) < 0.002 }) {
-                heights.append(y)
-            }
+        var boxes: [SIMD4<Float>] = []
+        for entity in entityCollection.values where boxes.count < 2 * kSSAOModelBoxCount {
+            let bounds = entity.visualBounds(relativeTo: nil)
+            guard !bounds.isEmpty else { continue }
+            let low = bounds.min + SIMD3<Float>(-sideMargin, floorMargin, -sideMargin)
+            let high = bounds.max + SIMD3<Float>(repeating: sideMargin)
+            boxes.append(SIMD4<Float>(low, 0))
+            boxes.append(SIMD4<Float>(high, 0))
         }
 
-        ssaoGroundLock.lock()
-        ssaoGroundUpRow = upRow
-        ssaoGroundHeights = heights
-        ssaoGroundLock.unlock()
+        ssaoModelLock.lock()
+        ssaoCameraToWorld = arView.cameraTransform.matrix
+        ssaoModelBoxes = boxes
+        ssaoModelLock.unlock()
     }
 
     // MARK: - Pipeline Setup
@@ -284,21 +286,18 @@ extension IosARViewRealityKit {
         var projMatrix    = context.projection
         var invProjMatrix = simd_inverse(context.projection)
 
-        // --- Ground under the models (see refreshSSAOGround) ---
-        ssaoGroundLock.lock()
-        let groundUpRow = ssaoGroundUpRow
-        let groundHeights = ssaoGroundHeights
-        ssaoGroundLock.unlock()
-        var paddedHeights = groundHeights + [Float](repeating: 0, count: kSSAOGroundHeightCount - groundHeights.count)
-        var groundParams = SSAOGroundParams(
-            invProj:   invProjMatrix,
-            upRow:     groundUpRow,
-            heightsA:  SIMD4<Float>(paddedHeights[0], paddedHeights[1], paddedHeights[2], paddedHeights[3]),
-            heightsB:  SIMD4<Float>(paddedHeights[4], paddedHeights[5], paddedHeights[6], paddedHeights[7]),
-            count:     Int32(groundHeights.count),
-            tolerance: 0.012,   // 12 mm either side of the surface
-            pad:       .zero
+        // --- Where the models are (see refreshSSAOModelBoxes) ---
+        ssaoModelLock.lock()
+        var modelBoxes = ssaoModelBoxes
+        var modelParams = SSAOModelParams(
+            invProj:       invProjMatrix,
+            cameraToWorld: ssaoCameraToWorld,
+            count:         Int32(ssaoModelBoxes.count / 2),
+            pad0:          0,
+            pad1:          .zero
         )
+        ssaoModelLock.unlock()
+        modelBoxes += [SIMD4<Float>](repeating: .zero, count: 2 * kSSAOModelBoxCount - modelBoxes.count)
 
         // --- Sample kernel: flat array of SIMD4<Float> ---
         var kernel = ssaoSampleKernel  // [SIMD4<Float>], 32 elements
@@ -376,7 +375,8 @@ extension IosARViewRealityKit {
             encoder.setTexture(targetTex,    index: 2)
             encoder.setTexture(depthTex,     index: 3)
             encoder.setTexture(bloomFinalTex ?? bloomHalfTex1, index: 4)  // nil-safe: kernel clamps to 0 if black
-            encoder.setBytes(&groundParams, length: MemoryLayout<SSAOGroundParams>.stride, index: 0)
+            encoder.setBytes(&modelParams, length: MemoryLayout<SSAOModelParams>.stride, index: 0)
+            encoder.setBytes(&modelBoxes, length: MemoryLayout<SIMD4<Float>>.stride * modelBoxes.count, index: 1)
 
             encoder.dispatchThreads(threadGridSize, threadsPerThreadgroup: threadGroupSize)
             encoder.endEncoding()
@@ -435,20 +435,19 @@ struct SSAOScalarParams {
     var pad:         SIMD2<Float>   // 8 bytes  — alignment padding
 }
 
-// MARK: - SSAOGroundParams (must match Metal struct layout byte-for-byte)
+// MARK: - SSAOModelParams (must match Metal struct layout byte-for-byte)
 
-let kSSAOGroundHeightCount = 8
+/// How many model boxes the composite pass tests a pixel against.
+let kSSAOModelBoxCount = 8
 
-/// Mirror of `SSAOGroundParams` in the embedded Metal source.
-/// Total: 64 + 16 + 16 + 16 + 4 + 4 + 8 = 128 bytes.
-struct SSAOGroundParams {
-    var invProj:   simd_float4x4   // 64 bytes — clip → view
-    var upRow:     SIMD4<Float>    // 16 bytes — world height of a view point p = dot(xyz, p) + w
-    var heightsA:  SIMD4<Float>    // 16 bytes — world heights models stand at, first four
-    var heightsB:  SIMD4<Float>    // 16 bytes — the next four
-    var count:     Int32           // 4 bytes  — how many heights are set
-    var tolerance: Float           // 4 bytes  — metres either side of a height
-    var pad:       SIMD2<Float>    // 8 bytes  — alignment padding
+/// Mirror of `SSAOModelParams` in the embedded Metal source.
+/// Total: 64 + 64 + 4 + 4 + 8 = 144 bytes.
+struct SSAOModelParams {
+    var invProj:       simd_float4x4   // 64 bytes — clip → view
+    var cameraToWorld: simd_float4x4   // 64 bytes — view → world
+    var count:         Int32           // 4 bytes  — how many boxes are set
+    var pad0:          Float           // 4 bytes  — alignment padding
+    var pad1:          SIMD2<Float>    // 8 bytes  — alignment padding
 }
 
 // MARK: - Embedded Metal Source
@@ -468,14 +467,12 @@ struct SSAOScalarParams {
     float2 pad;
 };
 
-struct SSAOGroundParams {
+struct SSAOModelParams {
     float4x4 invProj;
-    float4   upRow;
-    float4   heightsA;
-    float4   heightsB;
+    float4x4 cameraToWorld;
     int      count;
-    float    tolerance;
-    float2   pad;
+    float    pad0;
+    float2   pad1;
 };
 
 // 4×4 baked TBN rotation table: 16 unit vectors spread evenly around the circle
@@ -603,14 +600,16 @@ kernel void ssaoCompute(
     ssaoOut.write(float4(aoValue, aoValue, aoValue, 1.0f), gid);
 }
 
-// True for a pixel of the surface a model stands on: RealityKit's invisible
-// shadow receiver has depth there, but what the pixel shows is the real floor.
-static inline bool isGroundUnderModel(float depth, float2 ndc, constant SSAOGroundParams& ground) {
-    float3 viewPos = viewPosFromDepth(depth, ndc, ground.invProj);
-    float  height  = dot(ground.upRow.xyz, viewPos) + ground.upRow.w;
-    for (int i = 0; i < ground.count; ++i) {
-        float surface = i < 4 ? ground.heightsA[i] : ground.heightsB[i - 4];
-        if (abs(height - surface) < ground.tolerance) return true;
+// True for a pixel that shows a placed model: the point it shows lies inside
+// one of the model boxes (pairs of low and high corners, in world space).
+static inline bool isModelPixel(float depth, float2 ndc,
+                                constant SSAOModelParams& models, constant float4 *boxes) {
+    float3 viewPos  = viewPosFromDepth(depth, ndc, models.invProj);
+    float3 worldPos = (models.cameraToWorld * float4(viewPos, 1.0f)).xyz;
+    for (int i = 0; i < models.count; ++i) {
+        float3 low  = boxes[2 * i].xyz;
+        float3 high = boxes[2 * i + 1].xyz;
+        if (all(worldPos >= low) && all(worldPos <= high)) return true;
     }
     return false;
 }
@@ -621,7 +620,8 @@ kernel void ssaoBlurAndComposite(
     texture2d<float, access::write> targetTex [[ texture(2) ]],
     texture2d<float, access::read>  depthTex  [[ texture(3) ]],
     texture2d<float, access::read>  bloomTex  [[ texture(4) ]],
-    constant SSAOGroundParams&      ground    [[ buffer(0) ]],
+    constant SSAOModelParams&       models    [[ buffer(0) ]],
+    constant float4                *boxes     [[ buffer(1) ]],
     uint2                           gid       [[ thread_position_in_grid ]])
 {
     uint W = colorTex.get_width();
@@ -633,9 +633,9 @@ kernel void ssaoBlurAndComposite(
 
     // --- AO + contrast lift: only for pixels of a model ---
     // Everything else is the real world and is written back as it came: the
-    // camera image (no depth) and the surface under a model (receiver depth).
+    // camera image (no depth) and the floor (the shadow receiver's depth).
     float2 ndc = pixelToNDC(float2(gid) + 0.5f, float2(float(W), float(H)));
-    if (centerDepth > 0.001f && !isGroundUnderModel(centerDepth, ndc, ground)) {
+    if (centerDepth > 0.001f && isModelPixel(centerDepth, ndc, models, boxes)) {
         // 7×7 depth-aware Gaussian bilateral blur (sigma = 2.0).
         float aoSum     = 0.0f;
         float weightSum = 0.0f;

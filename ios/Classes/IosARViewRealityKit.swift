@@ -73,10 +73,10 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
     // Where the camera is and at what heights models stand, for the post-process
     // to leave the real surface under a model alone. Written on the main thread
     // every frame, read by the render callback.
-    let ssaoGroundLock = NSLock()
-    var ssaoGroundUpRow = SIMD4<Float>(0, 1, 0, 0)
-    var ssaoGroundHeights: [Float] = []
-    var ssaoGroundSubscription: Cancellable?
+    let ssaoModelLock = NSLock()
+    var ssaoCameraToWorld = matrix_identity_float4x4
+    var ssaoModelBoxes: [SIMD4<Float>] = []
+    var ssaoModelSubscription: Cancellable?
 
     // Configurable gesture settings (set at init time only)
     var debugGesturesEnabled = false  // Enable verbose gesture logging for development
