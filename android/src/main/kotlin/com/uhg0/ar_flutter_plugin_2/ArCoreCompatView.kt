@@ -1637,6 +1637,9 @@ class ArCoreCompatView(
                 // We handle panning manually via ray-plane intersection.
                 // SceneView's built-in pan would conflict and cause jitter.
                 isPositionEditable = false  // Always false, we do manual pan
+                // SceneView hands a pinch the model refuses to its parent,
+                // so the anchor has to refuse it too.
+                isScaleEditable = false
                 
                 // 🔥 CRITICAL FIX: Do NOT enable isRotationEditable on AnchorNode!
                 // When AnchorNode rotates with a child ModelNode at an offset,
@@ -2091,6 +2094,7 @@ class ArCoreCompatView(
                     this.name = name
                     isEditable = true
                     isPositionEditable = true
+                    isScaleEditable = false
                     
                     // 🔥 CRITICAL: Do NOT configure moveHitTest!
                     // ARCore's depth API fails ("No point hit" errors), causing jittery movement
@@ -2787,6 +2791,7 @@ class ArCoreCompatView(
                             anchorRecord.node.apply {
                                 isEditable = true
                                 isPositionEditable = false  // Manual pan
+                                isScaleEditable = false
                                 isRotationEditable = false  // Delegated to child
                             }
                         } else {
