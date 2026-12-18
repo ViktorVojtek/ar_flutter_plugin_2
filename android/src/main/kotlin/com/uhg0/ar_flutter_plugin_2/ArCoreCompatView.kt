@@ -343,95 +343,11 @@ class ArCoreCompatView(
                     } else {
                     val record = node?.let(::findNodeRecord)
                     if (node != null && record?.enablePan == true && record.anchorId != null && panStartWorldPos != null) {
-                        // Debug: Log available planes in the scene
-                        if (debugGesturesEnabled) {
-                            val frame = sceneView.frame
-                            val session = sceneView.session
-                            if (frame != null && session != null) {
-                                val planes = session.getAllTrackables(Plane::class.java)
-                                val horizontalCount = planes.count { it.type == Plane.Type.HORIZONTAL_UPWARD_FACING || it.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING }
-                                val verticalCount = planes.count { it.type == Plane.Type.VERTICAL }
-                                Log.d(TAG, "📊 Available planes: $horizontalCount horizontal, $verticalCount vertical (total: ${planes.size})")
-                            }
-                        }
-                        
-                        // A hanging node keeps its height: it follows the finger instead of
-                        // snapping to whatever surface is under it.
-                        if (record.hangsFromCeiling) panHangingNode(record)
+                        // A node keeps its height while it is dragged. Following the
+                        // surface under the finger lifted a model onto a table, a
+                        // sofa or a stray feature point, and left it there.
+                        panAtOwnHeight(record)
 
-                        // Use ARCore hit testing to project touch position onto ANY detected plane
-                        // This allows objects to snap to walls (vertical) or floors (horizontal)
-                        // mimicking iOS behavior where objects automatically transition between surfaces
-                        val hitResult = if (record.hangsFromCeiling) null else sceneView.hitTestAR(
-                            xPx = currentTouchX,
-                            yPx = currentTouchY,
-                            planeTypes = setOf(
-                                Plane.Type.HORIZONTAL_UPWARD_FACING,
-                                Plane.Type.HORIZONTAL_DOWNWARD_FACING,
-                                Plane.Type.VERTICAL  // Enable wall/vertical surface snapping
-                            ),
-                            point = true,
-                            depthPoint = true,
-                            pointOrientationModes = setOf(Point.OrientationMode.ESTIMATED_SURFACE_NORMAL)
-                        )
-                        
-                        if (hitResult != null) {
-                            // Get the 3D world position where the touch ray hits the AR plane
-                            val hitPose = hitResult.hitPose
-                            val hitTranslation = FloatArray(3)
-                            hitPose.getTranslation(hitTranslation, 0)
-                            
-                            // Determine if we hit a vertical or horizontal plane
-                            val trackable = hitResult.trackable
-                            val isVerticalPlane = trackable is Plane && trackable.type == Plane.Type.VERTICAL
-                            
-                            // For vertical planes: use full hit position (allows movement along wall)
-                            // For horizontal planes: can optionally lock Y height
-                            val newWorldPos = if (isVerticalPlane) {
-                                // Full 3D position for wall-mounted objects
-                                Position(hitTranslation[0], hitTranslation[1], hitTranslation[2])
-                            } else {
-                                // For horizontal surfaces, use hit X/Z but preserve some height behavior
-                                // Use hit Y position to allow transitioning between different height surfaces
-                                Position(hitTranslation[0], hitTranslation[1], hitTranslation[2])
-                            }
-                            
-                            // Check distance limit
-                            val frame = sceneView.frame
-                            val camera = frame?.camera
-                            if (camera != null) {
-                                val cameraTrans = FloatArray(3)
-                                camera.pose.getTranslation(cameraTrans, 0)
-                                
-                                val dx = newWorldPos.x - cameraTrans[0]
-                                val dy = newWorldPos.y - cameraTrans[1]
-                                val dz = newWorldPos.z - cameraTrans[2]
-                                val distance = sqrt(dx * dx + dy * dy + dz * dz)
-                                
-                                if (distance <= maxPanDistanceMeters) {
-                                    record.node.worldPosition = newWorldPos
-                                    
-                                    // Update the current plane type for the node (used later for anchor creation)
-                                    record.currentPlaneType = if (isVerticalPlane) Plane.Type.VERTICAL else Plane.Type.HORIZONTAL_UPWARD_FACING
-                                    
-                                    if (debugGesturesEnabled) {
-                                        val planeTypeStr = if (isVerticalPlane) "VERTICAL (wall)" else "HORIZONTAL (floor/ceiling)"
-                                        Log.d(TAG, "🎯 Hit-test pan → $planeTypeStr | World Pos: (%.3f, %.3f, %.3f) | Dist: %.2fm".format(
-                                            newWorldPos.x, newWorldPos.y, newWorldPos.z, distance
-                                        ))
-                                    }
-                                } else {
-                                    if (debugGesturesEnabled) {
-                                        Log.d(TAG, "⚠️ Position too far: ${distance}m (max ${maxPanDistanceMeters}m) - ignoring")
-                                    }
-                                }
-                            }
-                        } else {
-                            if (debugGesturesEnabled) {
-                                Log.d(TAG, "⚠️ No hit result - pan ignored")
-                            }
-                        }
-                        
                         handleGestureEvent("onPanChange", node)
                         true
                     } else false
@@ -440,72 +356,9 @@ class ArCoreCompatView(
                 onMoveEnd = { detector: MoveGestureDetector, event: MotionEvent, node: Node? ->
                     val record = node?.let(::findNodeRecord)
                     if (node != null && record?.enablePan == true && record.anchorId != null) {
-                        // Create new anchor at ModelNode's current world position
-                        val session = sceneView.session
-                        if (record.hangsFromCeiling) {
-                            val worldPos = record.node.worldPosition
-                            moveAttachmentTo(record, Position(worldPos.x, worldPos.y - record.pivotOffsetY, worldPos.z))
-                        } else if (session != null) {
-                            try {
-                                val worldPos = node.worldPosition
-                                
-                                // Do a final hit test to get the proper anchor pose
-                                // This ensures proper orientation for vertical surfaces
-                                val hitResult = sceneView.hitTestAR(
-                                    xPx = currentTouchX,
-                                    yPx = currentTouchY,
-                                    planeTypes = setOf(
-                                        Plane.Type.HORIZONTAL_UPWARD_FACING,
-                                        Plane.Type.HORIZONTAL_DOWNWARD_FACING,
-                                        Plane.Type.VERTICAL
-                                    ),
-                                    point = true,
-                                    depthPoint = true,
-                                    pointOrientationModes = setOf(Point.OrientationMode.ESTIMATED_SURFACE_NORMAL)
-                                )
-                                
-                                val newAnchor = if (hitResult != null) {
-                                    // Use the hit result's anchor if available, or create from pose
-                                    // This preserves proper orientation for the surface
-                                    val trackable = hitResult.trackable
-                                    val isVerticalPlane = trackable is Plane && trackable.type == Plane.Type.VERTICAL
-                                    
-                                    if (isVerticalPlane) {
-                                        // For vertical planes, create anchor at hit pose to preserve wall orientation
-                                        hitResult.createAnchor()
-                                    } else {
-                                        // For horizontal planes, use simple translation
-                                        val pose = Pose.makeTranslation(worldPos.x, worldPos.y, worldPos.z)
-                                        session.createAnchor(pose)
-                                    }
-                                } else {
-                                    // Fallback: simple translation anchor
-                                    val pose = Pose.makeTranslation(worldPos.x, worldPos.y, worldPos.z)
-                                    session.createAnchor(pose)
-                                }
-                                
-                                // Update the anchor node
-                                val anchorRec = record.anchorId?.let { anchorRecords[it] }
-                                if (anchorRec != null) {
-                                    anchorRec.anchor.detach()
-                                    anchorRec.anchor = newAnchor
-                                    anchorRec.node.anchor = newAnchor
-                                    
-                                    // Reset ModelNode to center of new anchor
-                                    record.node.position = Position(0f, 0f, 0f)
-                                    
-                                    val planeTypeStr = record.currentPlaneType?.let {
-                                        if (it == Plane.Type.VERTICAL) "VERTICAL (wall)" else "HORIZONTAL"
-                                    } ?: "unknown"
-                                    Log.d(TAG, "✅ Created new anchor at (${worldPos.x}, ${worldPos.y}, ${worldPos.z}) on $planeTypeStr surface")
-                                }
-                                
-                                // Reset the tracked plane type
-                                record.currentPlaneType = null
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Failed to create anchor: ${e.message}")
-                            }
-                        }
+                        // Re-anchor where the node was dropped, keeping the anchor's rotation.
+                        val worldPos = record.node.worldPosition
+                        moveAttachmentTo(record, Position(worldPos.x, worldPos.y - record.pivotOffsetY, worldPos.z))
                         handleGestureEnd("onPanEnd", node)
                         true
                     } else false
@@ -1977,11 +1830,11 @@ class ArCoreCompatView(
     }
 
     /**
-     * Pan step for a hanging node: the finger's movement since the last step,
-     * applied along the camera's horizontal right and forward at the node's
-     * height (the same mapping iOS uses).
+     * Pan step: the finger's movement since the last step, applied along the
+     * camera's horizontal right and forward at the node's height (the same
+     * mapping iOS uses).
      */
-    private fun panHangingNode(record: NodeRecord) {
+    private fun panAtOwnHeight(record: NodeRecord) {
         val camera = sceneView.frame?.camera ?: return
         val metersPerPixel = 0.004f / sceneView.resources.displayMetrics.density
         val dx = (currentTouchX - lastPanTouchX) * metersPerPixel
@@ -2701,7 +2554,6 @@ class ArCoreCompatView(
         val enablePan: Boolean,
         val enableRotation: Boolean,
         val enableScale: Boolean,  // Controls pinch/zoom gestures
-        var currentPlaneType: Plane.Type? = null,  // Tracks current surface type (horizontal/vertical) during pan
         var hangsFromCeiling: Boolean = false,  // Top of the model on the anchor, panning keeps its height
         var pivotOffsetY: Float = 0f  // Local Y that puts the attachment point on the anchor (0 for a floor node)
     )
