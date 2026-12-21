@@ -14,8 +14,7 @@ import 'package:vector_math/vector_math_64.dart';
 typedef ARHitResultHandler = void Function(List<ARHitTestResult> hits);
 typedef ARPlaneResultHandler = void Function(ARPlane plane);
 typedef ErrorHandler = void Function(String error);
-typedef LightingConditionHandler = void Function(
-    Map<String, dynamic> lightData);
+typedef LightingConditionHandler = void Function(Map<String, dynamic> lightData);
 
 /// Manages the session configuration, parameters and events of an [ARView]
 class ARSessionManager {
@@ -154,9 +153,9 @@ class ARSessionManager {
   }
 
   //Show or hide planes
-  void showPlanes(bool showPlanes) {
+  void showPlanes(bool showPlanes){
     _channel.invokeMethod<void>('showPlanes', {
-      "showPlanes": showPlanes,
+    "showPlanes": showPlanes,
     });
   }
 
@@ -170,13 +169,14 @@ class ARSessionManager {
           if (onError != null) {
             onError!(call.arguments[0]);
             print(call.arguments);
-          } else {
+          }
+          else{
             ScaffoldMessenger.of(buildContext).showSnackBar(SnackBar(
                 content: Text(call.arguments[0]),
                 action: SnackBarAction(
                     label: 'HIDE',
-                    onPressed: ScaffoldMessenger.of(buildContext)
-                        .hideCurrentSnackBar)));
+                    onPressed:
+                    ScaffoldMessenger.of(buildContext).hideCurrentSnackBar)));
           }
           break;
         case 'onPlaneOrPointTap':
@@ -187,58 +187,52 @@ class ARSessionManager {
             final arguments = call.arguments;
             print('🎯 Received onPlaneOrPointTap arguments: $arguments');
             print('🎯 Arguments type: ${arguments.runtimeType}');
-
+            
             if (arguments != null && arguments is List) {
               final rawHitTestResults = arguments;
-              print(
-                  '🎯 Raw hit test results count: ${rawHitTestResults.length}');
+              print('🎯 Raw hit test results count: ${rawHitTestResults.length}');
               for (int i = 0; i < rawHitTestResults.length; i++) {
                 print('🎯 Hit result $i: ${rawHitTestResults[i]}');
-                print(
-                    '🎯 Hit result $i type: ${rawHitTestResults[i].runtimeType}');
+                print('🎯 Hit result $i type: ${rawHitTestResults[i].runtimeType}');
               }
-
-              final serializedHitTestResults =
-                  rawHitTestResults.map((hitTestResult) {
-                print('🎯 Converting hit result: $hitTestResult');
-                final hitMap = Map<String, dynamic>.from(hitTestResult as Map);
-
-                // Transform Android data structure to match ARHitTestResult.fromJson expectations
-                final pose = hitMap['pose'];
-                final plane = hitMap['plane'];
-
-                if (pose != null && plane != null) {
-                  final poseMap = Map<String, dynamic>.from(pose as Map);
-                  final planeMap = Map<String, dynamic>.from(plane as Map);
-
-                  final matrix = poseMap['matrix'] as List<dynamic>?;
-                  final planeType = planeMap['type'] as String?;
-
-                  return {
-                    'type': planeType == 'horizontal'
-                        ? 1
-                        : 1, // 1 = ARHitTestResultType.plane
-                    'distance':
-                        0.0, // We could calculate this from the matrix if needed
-                    'worldTransform': matrix,
-                  };
-                }
-
-                // Fallback - return original data
-                return hitMap;
-              }).toList();
-
-              print(
-                  '🎯 Serialized hit test results: $serializedHitTestResults');
-
+              
+              final serializedHitTestResults = rawHitTestResults
+                  .map((hitTestResult) {
+                    print('🎯 Converting hit result: $hitTestResult');
+                    final hitMap = Map<String, dynamic>.from(hitTestResult as Map);
+                    
+                    // Transform Android data structure to match ARHitTestResult.fromJson expectations
+                    final pose = hitMap['pose'];
+                    final plane = hitMap['plane'];
+                    
+                    if (pose != null && plane != null) {
+                      final poseMap = Map<String, dynamic>.from(pose as Map);
+                      final planeMap = Map<String, dynamic>.from(plane as Map);
+                      
+                      final matrix = poseMap['matrix'] as List<dynamic>?;
+                      final planeType = planeMap['type'] as String?;
+                      
+                      return {
+                        'type': planeType == 'horizontal' ? 1 : 1, // 1 = ARHitTestResultType.plane
+                        'distance': 0.0, // We could calculate this from the matrix if needed
+                        'worldTransform': matrix,
+                      };
+                    }
+                    
+                    // Fallback - return original data
+                    return hitMap;
+                  })
+                  .toList();
+                  
+              print('🎯 Serialized hit test results: $serializedHitTestResults');
+              
               final hitTestResults = serializedHitTestResults.map((e) {
                 print('🎯 Creating ARHitTestResult from: $e');
                 return ARHitTestResult.fromJson(e);
               }).toList();
-
-              print(
-                  '🎯 Final hit test results count: ${hitTestResults.length}');
-
+              
+              print('🎯 Final hit test results count: ${hitTestResults.length}');
+              
               if (onPlaneOrPointTap != null) {
                 onPlaneOrPointTap!(hitTestResults);
               }
@@ -274,7 +268,7 @@ class ARSessionManager {
               // Convert Map<Object?, Object?> to Map<String, dynamic>
               final rawData = call.arguments;
               print('💡 Flutter: Raw data type: ${rawData.runtimeType}');
-
+              
               Map<String, dynamic>? lightData;
               if (rawData is Map) {
                 lightData = Map<String, dynamic>.from(rawData);
@@ -282,7 +276,7 @@ class ARSessionManager {
               } else {
                 lightData = rawData as Map<String, dynamic>?;
               }
-
+              
               if (lightData != null) {
                 print('💡 Flutter: Invoking callback with data');
                 onLightingConditionChanged!(lightData);
@@ -334,8 +328,7 @@ class ARSessionManager {
     bool handleTaps = true,
     bool handlePans = false, // nodes are not draggable by default
     bool handleRotation = false, // nodes can not be rotated by default
-    bool debugGestures =
-        false, // enable verbose gesture logging for development
+    bool debugGestures = false, // enable verbose gesture logging for development
     double maxPanDistance = 5.0, // maximum pan distance from camera in meters
   }) {
     print("🎯 ARSessionManager.onInitialize called");
@@ -355,6 +348,7 @@ class ARSessionManager {
     });
     print("📤 ARSessionManager init method call completed");
   }
+
 
   /// Dispose the AR view on the platforms to pause the scenes and disconnect the platform handlers.
   /// You should call this before removing the AR view to prevent out of memory erros
@@ -376,10 +370,10 @@ class ARSessionManager {
   }
 
   /// Pause the AR session gracefully.
-  ///
+  /// 
   /// This stops camera capture and rendering without destroying resources.
   /// **IMPORTANT:** Call this before [dispose] to prevent EGL context crashes on Android.
-  ///
+  /// 
   /// Recommended usage pattern:
   /// ```dart
   /// await arSessionManager.pause();
@@ -399,11 +393,11 @@ class ARSessionManager {
   }
 
   /// Pause the AR session, wait briefly, then dispose.
-  ///
+  /// 
   /// This is the recommended way to safely dispose the AR session on Android
   /// to prevent EGL context crashes. The delay gives ARCore time to complete
   /// pause operations before the OpenGL context is destroyed.
-  ///
+  /// 
   /// [delayMs] - milliseconds to wait between pause and dispose (default: 100ms)
   ///
   /// Returns what [dispose] returns.
@@ -413,12 +407,12 @@ class ARSessionManager {
         print('🛑 Safe dispose: pausing AR session...');
       }
       await pause();
-
+      
       if (debug) {
         print('⏳ Safe dispose: waiting ${delayMs}ms for cleanup...');
       }
       await Future.delayed(Duration(milliseconds: delayMs));
-
+      
       if (debug) {
         print('🧹 Safe dispose: disposing AR session...');
       }
@@ -446,10 +440,10 @@ class ARSessionManager {
   // ============================================================================
 
   /// Notify the native layer that a permission dialog is about to be shown.
-  ///
+  /// 
   /// **IMPORTANT:** Call this BEFORE requesting any permissions (storage, location, etc.)
   /// to prevent the AR session from being destroyed when the dialog appears.
-  ///
+  /// 
   /// Usage example:
   /// ```dart
   /// await arSessionManager.notifyPermissionDialogShowing();
@@ -461,8 +455,7 @@ class ARSessionManager {
       if (debug) {
         print('🔔 Notifying AR session: permission dialog showing');
       }
-      final result =
-          await _channel.invokeMethod<bool>('notifyPermissionDialogShowing');
+      final result = await _channel.invokeMethod<bool>('notifyPermissionDialogShowing');
       return result ?? false;
     } catch (e) {
       if (debug) {
@@ -473,18 +466,17 @@ class ARSessionManager {
   }
 
   /// Notify the native layer that a permission dialog has been dismissed.
-  ///
+  /// 
   /// **IMPORTANT:** Call this AFTER the permission dialog is dismissed (granted or denied)
   /// to restore normal AR session lifecycle behavior.
-  ///
+  /// 
   /// This will also attempt to resume the AR session if it was paused.
   Future<bool> notifyPermissionDialogDismissed() async {
     try {
       if (debug) {
         print('🔔 Notifying AR session: permission dialog dismissed');
       }
-      final result =
-          await _channel.invokeMethod<bool>('notifyPermissionDialogDismissed');
+      final result = await _channel.invokeMethod<bool>('notifyPermissionDialogDismissed');
       return result ?? false;
     } catch (e) {
       if (debug) {
@@ -495,10 +487,10 @@ class ARSessionManager {
   }
 
   /// Force resume the AR session after it may have been incorrectly paused.
-  ///
+  /// 
   /// Use this as a recovery mechanism if the AR session appears to be frozen
   /// or shows a black screen after permission dialogs or other interruptions.
-  ///
+  /// 
   /// Returns true if the resume was successful.
   Future<bool> forceResumeSession() async {
     try {
@@ -516,10 +508,10 @@ class ARSessionManager {
   }
 
   /// Execute an action that may trigger permission dialogs safely.
-  ///
+  /// 
   /// This is a convenience method that wraps the permission notification calls
   /// around any async action that might trigger permission dialogs.
-  ///
+  /// 
   /// Usage example:
   /// ```dart
   /// await arSessionManager.withPermissionProtection(() async {
@@ -546,8 +538,7 @@ class ARSessionManager {
   }
 
   /// Pause and re-run AR session with reset flags (anchors cleared, tracking reset)
-  Future<bool> softResetSession(
-      {bool removeExistingAnchors = true, bool resetTracking = true}) async {
+  Future<bool> softResetSession({bool removeExistingAnchors = true, bool resetTracking = true}) async {
     try {
       final result = await _channel.invokeMethod<bool>('softResetSession', {
         'removeExistingAnchors': removeExistingAnchors,
@@ -563,14 +554,14 @@ class ARSessionManager {
   }
 
   /// Enhanced "NUKE ALL" - Phase 3 System-Level Memory Teardown
-  ///
+  /// 
   /// CRITICAL IMPROVEMENT: This addresses the issue where Phase 2 only achieved
   /// minimal memory reduction (1022MB → 966MB = 56MB) instead of returning to
   /// cold start levels (~350MB).
-  ///
-  /// Phase 3 adds aggressive OS-level memory pressure simulation and hardware
+  /// 
+  /// Phase 3 adds aggressive OS-level memory pressure simulation and hardware 
   /// GPU resource forcing to achieve complete teardown.
-  ///
+  /// 
   /// TIMING CRITICAL: Must be called BEFORE widget disposal/navigation.
   /// Enhanced nukeAll that prevents camera freezing
   /// This method performs memory cleanup without interrupting the camera feed
@@ -585,25 +576,24 @@ class ARSessionManager {
         print('📍 ARSessionManager: Starting non-blocking memory cleanup');
         print('📍 Goal: Clean memory while keeping camera active');
       }
-
-      final result =
-          await _channel.invokeMethod<bool>('ar#nukeAllNonBlocking', {
+      
+      final result = await _channel.invokeMethod<bool>('ar#nukeAllNonBlocking', {
         'purgeCaches': purgeCaches,
         'removeExistingAnchors': removeExistingAnchors,
         'resetTracking': resetTracking,
       });
-
+      
       final success = result ?? false;
-
+      
       if (debug) {
-        print(
-            '📍 ARSessionManager: Non-blocking cleanup initiated - continuing in background');
+        print('📍 ARSessionManager: Non-blocking cleanup initiated - continuing in background');
       }
-
+      
       // Give a moment for cleanup to start
       await Future.delayed(const Duration(milliseconds: 100));
-
+      
       return success;
+      
     } catch (e) {
       if (debug) {
         print('📍 ARSessionManager: Non-blocking cleanup error: $e');
@@ -621,36 +611,34 @@ class ARSessionManager {
     try {
       if (debug) {
         print('📍 ARSessionManager: === PHASE 3 SYSTEM-LEVEL NUKE ALL ===');
-        print(
-            '📍 ARSessionManager: Goal: Return memory to cold start (~350MB)');
+        print('📍 ARSessionManager: Goal: Return memory to cold start (~350MB)');
         print('📍 ARSessionManager: Previous: 1022MB → 966MB (insufficient)');
         print('📍 ARSessionManager: Phase 3: OS memory pressure + GPU forcing');
       }
-
+      
       // CRITICAL: Pre-nuke object removal - this was missing in previous attempts
       if (debug) {
         print('📍 ARSessionManager: 🧹 PRE-NUKE: Complete object removal...');
       }
-
+      
       try {
         await _channel.invokeMethod<void>('removeAllObjects');
         await Future.delayed(const Duration(milliseconds: 150));
-
+        
         if (debug) {
           print('📍 ARSessionManager: ✅ Pre-nuke object removal completed');
         }
       } catch (e) {
         if (debug) {
-          print(
-              '📍 ARSessionManager: ⚠️ Pre-nuke removal failed: $e (continuing)');
+          print('📍 ARSessionManager: ⚠️ Pre-nuke removal failed: $e (continuing)');
         }
       }
-
+      
       // PHASE 3: System-level aggressive teardown
       if (debug) {
         print('📍 ARSessionManager: 🚀 PHASE 3: System memory pressure...');
       }
-
+      
       final result = await _channel.invokeMethod<bool>('ar#nukeAll', {
         'purgeCaches': purgeCaches,
         'removeExistingAnchors': removeExistingAnchors,
@@ -660,23 +648,21 @@ class ARSessionManager {
         'enableHardwareGpuReset': true,
         'simulateMemoryWarning': true,
       });
-
+      
       final success = result ?? false;
-
+      
       if (debug) {
-        print(
-            '📍 ARSessionManager: ${success ? '✅ PHASE 3 completed' : '❌ PHASE 3 failed'}');
+        print('📍 ARSessionManager: ${success ? '✅ PHASE 3 completed' : '❌ PHASE 3 failed'}');
         if (success) {
-          print(
-              '📍 ARSessionManager: Memory should approach cold start levels');
+          print('📍 ARSessionManager: Memory should approach cold start levels');
         }
       }
-
+      
       // Extended wait for system-level cleanup processing
       if (success) {
         await Future.delayed(const Duration(milliseconds: 200));
       }
-
+      
       return success;
     } catch (e) {
       if (debug) {
@@ -689,7 +675,7 @@ class ARSessionManager {
   // =================================================================
   // Light Estimation Methods
   // =================================================================
-
+  
   /// Get current light estimate from the AR scene
   /// Returns a map containing:
   /// - Android: pixelIntensity, colorCorrection, isLowLight, isVeryLowLight, timestamp
@@ -706,7 +692,7 @@ class ARSessionManager {
 
   /// Enable or disable automatic lighting condition monitoring
   /// When enabled, [onLightingConditionChanged] callback will be invoked periodically
-  ///
+  /// 
   /// [enable] - Set to true to start monitoring, false to stop
   /// [intervalMs] - Check interval in milliseconds (default: 1000ms = 1 second)
   Future<void> enableLightingMonitoring({
@@ -719,8 +705,7 @@ class ARSessionManager {
         'intervalMs': intervalMs,
       });
       if (debug) {
-        print(
-            '💡 Lighting monitoring ${enable ? "enabled" : "disabled"} (interval: ${intervalMs}ms)');
+        print('💡 Lighting monitoring ${enable ? "enabled" : "disabled"} (interval: ${intervalMs}ms)');
       }
     } catch (e) {
       if (debug) print('Error toggling lighting monitoring: $e');
@@ -732,8 +717,7 @@ class ARSessionManager {
   /// Returns a map with resource status information.
   Future<Map<String, dynamic>?> getPluginState() async {
     try {
-      final result = await _channel
-          .invokeMethod<Map<Object?, Object?>>('ar#getPluginState');
+      final result = await _channel.invokeMethod<Map<Object?, Object?>>('ar#getPluginState');
       return result?.map((key, value) => MapEntry(key.toString(), value));
     } catch (e) {
       if (debug) {
@@ -746,10 +730,10 @@ class ARSessionManager {
   // =================================================================
   // Depth API / Occlusion Methods
   // =================================================================
-
+  
   /// Check if the device supports the Depth API
   /// Returns true if depth mode is supported, false otherwise
-  ///
+  /// 
   /// Note: Not all ARCore devices support depth. Devices without ToF sensors
   /// can still support depth through motion-based calculation.
   Future<bool> isDepthSupported() async {
@@ -763,14 +747,14 @@ class ARSessionManager {
   }
 
   /// Enable or disable depth-based occlusion
-  ///
+  /// 
   /// When enabled, virtual objects will be realistically occluded by real-world objects.
   /// This makes AR scenes look much more realistic - objects can appear behind real furniture,
   /// walls, or people.
-  ///
+  /// 
   /// [enable] - Set to true to enable occlusion, false to disable
   /// Returns true if the operation succeeded
-  ///
+  /// 
   /// Example:
   /// ```dart
   /// // Enable occlusion for realistic rendering
@@ -785,8 +769,7 @@ class ARSessionManager {
         'enable': enable,
       });
       if (debug) {
-        print(
-            '🔍 Depth occlusion ${enable ? "ENABLED" : "DISABLED"}: ${result == true ? "✅" : "❌"}');
+        print('🔍 Depth occlusion ${enable ? "ENABLED" : "DISABLED"}: ${result == true ? "✅" : "❌"}');
       }
       return result ?? false;
     } catch (e) {
@@ -799,8 +782,7 @@ class ARSessionManager {
   /// Returns true if occlusion is enabled, false otherwise
   Future<bool> isDepthOcclusionEnabled() async {
     try {
-      final result =
-          await _channel.invokeMethod<bool>('isDepthOcclusionEnabled');
+      final result = await _channel.invokeMethod<bool>('isDepthOcclusionEnabled');
       return result ?? false;
     } catch (e) {
       if (debug) print('Error checking depth occlusion status: $e');
@@ -813,21 +795,20 @@ class ARSessionManager {
   // =================================================================
 
   /// Check if people occlusion is supported on this device
-  ///
+  /// 
   /// People occlusion uses machine learning to segment people from the scene
   /// and render them in front of AR objects. This creates a more realistic
   /// experience where people can walk in front of virtual objects.
-  ///
+  /// 
   /// **Requirements:**
   /// - iOS 13.0+
   /// - A12 chip or later (iPhone XS/XR or newer)
   /// - Does NOT require LiDAR (works on more devices than depth occlusion)
-  ///
+  /// 
   /// Returns true if people occlusion is supported, false otherwise.
   Future<bool> isPeopleOcclusionSupported() async {
     try {
-      final result =
-          await _channel.invokeMethod<bool>('isPeopleOcclusionSupported');
+      final result = await _channel.invokeMethod<bool>('isPeopleOcclusionSupported');
       return result ?? false;
     } catch (e) {
       if (debug) print('Error checking people occlusion support: $e');
@@ -836,18 +817,18 @@ class ARSessionManager {
   }
 
   /// Enable or disable people occlusion
-  ///
+  /// 
   /// When enabled, real people will appear in front of AR objects using
   /// machine learning-based person segmentation. This is different from
   /// depth occlusion (which requires LiDAR) - people occlusion works on
   /// any device with an A12 chip or later.
-  ///
+  /// 
   /// [enable] - Set to true to enable, false to disable
   /// Returns true if the operation succeeded
-  ///
+  /// 
   /// **Note:** You can enable both people occlusion AND depth occlusion
   /// for best results on LiDAR devices.
-  ///
+  /// 
   /// Example:
   /// ```dart
   /// // Check if supported first
@@ -861,13 +842,11 @@ class ARSessionManager {
   /// ```
   Future<bool> enablePeopleOcclusion(bool enable) async {
     try {
-      final result =
-          await _channel.invokeMethod<bool>('enablePeopleOcclusion', {
+      final result = await _channel.invokeMethod<bool>('enablePeopleOcclusion', {
         'enable': enable,
       });
       if (debug) {
-        print(
-            '👤 People occlusion ${enable ? "ENABLED" : "DISABLED"}: ${result == true ? "✅" : "❌"}');
+        print('👤 People occlusion ${enable ? "ENABLED" : "DISABLED"}: ${result == true ? "✅" : "❌"}');
       }
       return result ?? false;
     } catch (e) {
@@ -880,8 +859,7 @@ class ARSessionManager {
   /// Returns true if people occlusion is active, false otherwise
   Future<bool> isPeopleOcclusionEnabled() async {
     try {
-      final result =
-          await _channel.invokeMethod<bool>('isPeopleOcclusionEnabled');
+      final result = await _channel.invokeMethod<bool>('isPeopleOcclusionEnabled');
       return result ?? false;
     } catch (e) {
       if (debug) print('Error checking people occlusion status: $e');
@@ -890,19 +868,19 @@ class ARSessionManager {
   }
 
   /// Show or hide the LiDAR mesh debug visualization
-  ///
+  /// 
   /// When enabled, you can see the reconstructed 3D mesh that the LiDAR
   /// is building. This helps debug occlusion issues by showing exactly
   /// what geometry the device thinks exists in the scene.
-  ///
+  /// 
   /// [show] - Set to true to show the debug mesh, false to hide it
   /// Returns true if the operation succeeded
-  ///
+  /// 
   /// **Use cases:**
   /// - Debug why occlusion isn't working in certain areas
   /// - See how well the LiDAR is reconstructing your environment
   /// - Identify areas with mesh artifacts
-  ///
+  /// 
   /// Example:
   /// ```dart
   /// // Show the mesh to debug
@@ -923,18 +901,18 @@ class ARSessionManager {
   }
 
   /// Acquire the current depth image from ARCore
-  ///
+  /// 
   /// Returns a map containing:
   /// - width: Width of the depth image
   /// - height: Height of the depth image
   /// - depthData: List of depth values in millimeters
   /// - format: "millimeters" (the unit of depth values)
-  ///
+  /// 
   /// Returns null if depth data is not available yet.
-  ///
+  /// 
   /// Note: Depth data may not be available immediately after starting the AR session.
   /// It requires motion and tracked feature points to calculate depth.
-  ///
+  /// 
   /// Example:
   /// ```dart
   /// final depthImage = await sessionManager.acquireDepthImage();

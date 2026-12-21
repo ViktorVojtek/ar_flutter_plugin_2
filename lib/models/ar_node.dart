@@ -11,9 +11,9 @@ import 'package:ar_flutter_plugin_2/datatypes/node_types.dart';
 /// [floor]: the model's origin sits on the anchor and panning follows surfaces.
 /// [ceiling]: the model's top sits on the anchor and panning keeps its height.
 /// [wall]: the anchor is a point on a wall with its +Z axis out of the wall
-/// (see `ARSessionManager.findWall`); the back of the model's bounds (a model's front is its
-/// +Z) is on the wall and their centre on the anchor, panning keeps the model
-/// on the wall and it does not rotate.
+/// (see `ARSessionManager.findWall`); the back of the model's bounds (a
+/// model's front is its +Z) is on the wall and their centre on the anchor,
+/// panning keeps the model on the wall and it does not rotate.
 enum ARNodePlacement { floor, ceiling, wall }
 
 /// ARNode is the model class for node-tree objects.
@@ -139,21 +139,22 @@ class ARNode {
   Map<String, dynamic> toMap() {
     final scaleArray = [scale.x, scale.y, scale.z];
     debugPrint("🔍 ARNode.toMap() - Scale being sent: $scaleArray");
-
+    
     return <String, dynamic>{
-      'type': type.index,
-      'uri': uri,
-      'transformation': _matrixValueNotifierConverter.toJson(transformNotifier),
-      'scale': scaleArray, // Add direct scale access
-      'name': name,
-      'data': data,
-      'isTransformable': isTransformable,
-      'enablePanGestures': enablePanGestures,
-      'enableRotationGestures': enableRotationGestures,
-      'enableScaleGestures': enableScaleGestures,
-      'centerOriginOnLoad': centerOriginOnLoad,
-      'placement': placement.name,
-    }..removeWhere((String k, dynamic v) => v == null);
+        'type': type.index,
+        'uri': uri,
+        'transformation':
+            _matrixValueNotifierConverter.toJson(transformNotifier),
+        'scale': scaleArray, // Add direct scale access
+        'name': name,
+        'data': data,
+        'isTransformable': isTransformable,
+        'enablePanGestures': enablePanGestures,
+        'enableRotationGestures': enableRotationGestures,
+        'enableScaleGestures': enableScaleGestures,
+        'centerOriginOnLoad': centerOriginOnLoad,
+        'placement': placement.name,
+      }..removeWhere((String k, dynamic v) => v == null);
   }
 
   static ARNode fromMap(Map<String, dynamic> map) {

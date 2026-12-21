@@ -81,8 +81,8 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    final manager =
-        ARSessionManager(9, _FakeContext(), PlaneDetectionConfig.horizontal);
+    final manager = ARSessionManager(
+        9, _FakeContext(), PlaneDetectionConfig.horizontal);
     expect(await manager.getFloorHeight(), -1.31);
     answer = null;
     expect(await manager.getFloorHeight(), isNull);
@@ -108,15 +108,9 @@ void main() {
 
     answer = null;
     expect(await manager.findWall(), isNull);
-    answer = {
-      'position': [0.5, 1.2],
-      'normal': [0.0, 0.0, 1.0]
-    };
+    answer = {'position': [0.5, 1.2], 'normal': [0.0, 0.0, 1.0]};
     expect(await manager.findWall(), isNull);
-    answer = {
-      'position': [0.5, 1.2, -2.0],
-      'normal': [0.0, 0.0, 0.0]
-    };
+    answer = {'position': [0.5, 1.2, -2.0], 'normal': [0.0, 0.0, 0.0]};
     expect(await manager.findWall(), isNull);
   });
 

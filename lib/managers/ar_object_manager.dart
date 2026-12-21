@@ -17,8 +17,7 @@ typedef NodeRotationEndHandler = void Function(String node, Matrix4 transform);
 typedef NodeSelectionChangedHandler = void Function(String? selectedNodeId);
 
 /// ARCore-style gesture callback for transformed nodes
-typedef NodeTransformedHandler = void Function(
-    String nodeName, Vector3 position, Vector4 rotation);
+typedef NodeTransformedHandler = void Function(String nodeName, Vector3 position, Vector4 rotation);
 
 /// Manages the all node-related actions of an [ARView]
 class ARObjectManager {
@@ -39,7 +38,7 @@ class ARObjectManager {
 
   /// ARCore-style gesture callback for when a transformable node is moved via gestures
   NodeTransformedHandler? onNodeTransformed;
-
+  
   /// Callback function that is invoked when the platform changes the selection state of a node
   NodeSelectionChangedHandler? onSelectionChanged;
 
@@ -77,9 +76,7 @@ class ARObjectManager {
               if (arguments != null) {
                 List<String> tappedNodes;
                 if (arguments is List) {
-                  tappedNodes = arguments
-                      .map((tappedNode) => tappedNode.toString())
-                      .toList();
+                  tappedNodes = arguments.map((tappedNode) => tappedNode.toString()).toList();
                 } else {
                   // Single node case - wrap in list
                   tappedNodes = [arguments.toString()];
@@ -104,8 +101,7 @@ class ARObjectManager {
               nodeName = args;
             } else if (args is Map) {
               final argsMap = Map<String, dynamic>.from(args);
-              nodeName = argsMap["entityName"] as String? ??
-                  argsMap["name"] as String?;
+              nodeName = argsMap["entityName"] as String? ?? argsMap["name"] as String?;
             }
             if (nodeName != null) {
               onPanStart!(nodeName);
@@ -121,8 +117,7 @@ class ARObjectManager {
               nodeName = args;
             } else if (args is Map) {
               final argsMap = Map<String, dynamic>.from(args);
-              nodeName = argsMap["entityName"] as String? ??
-                  argsMap["name"] as String?;
+              nodeName = argsMap["entityName"] as String? ?? argsMap["name"] as String?;
             }
             if (nodeName != null) {
               onPanChange!(nodeName);
@@ -134,15 +129,13 @@ class ARObjectManager {
             // Handle arguments more flexibly to support iOS _Map<Object?, Object?> type
             final args = call.arguments;
             if (args != null && args is Map) {
-              final Map<String, dynamic> argsMap =
-                  Map<String, dynamic>.from(args);
+              final Map<String, dynamic> argsMap = Map<String, dynamic>.from(args);
               // Support both "name" (SceneKit) and "entityName" (RealityKit) keys
-              final nodeName = argsMap["name"] as String? ??
-                  argsMap["entityName"] as String?;
+              final nodeName = argsMap["name"] as String? ?? argsMap["entityName"] as String?;
               if (nodeName != null) {
                 // RealityKit sends position data instead of transform matrix
                 // Create identity matrix for now - the actual position is already applied on iOS side
-                final transform = argsMap['transform'] != null
+                final transform = argsMap['transform'] != null 
                     ? MatrixConverter().fromJson(argsMap['transform'] as List)
                     : Matrix4.identity();
                 onPanEnd!(nodeName, transform);
@@ -159,8 +152,7 @@ class ARObjectManager {
               nodeName = args;
             } else if (args is Map) {
               final argsMap = Map<String, dynamic>.from(args);
-              nodeName = argsMap["entityName"] as String? ??
-                  argsMap["name"] as String?;
+              nodeName = argsMap["entityName"] as String? ?? argsMap["name"] as String?;
             }
             if (nodeName != null) {
               onRotationStart!(nodeName);
@@ -176,8 +168,7 @@ class ARObjectManager {
               nodeName = args;
             } else if (args is Map) {
               final argsMap = Map<String, dynamic>.from(args);
-              nodeName = argsMap["entityName"] as String? ??
-                  argsMap["name"] as String?;
+              nodeName = argsMap["entityName"] as String? ?? argsMap["name"] as String?;
             }
             if (nodeName != null) {
               onRotationChange!(nodeName);
@@ -189,15 +180,13 @@ class ARObjectManager {
             // Handle arguments more flexibly to support iOS _Map<Object?, Object?> type
             final args = call.arguments;
             if (args != null && args is Map) {
-              final Map<String, dynamic> argsMap =
-                  Map<String, dynamic>.from(args);
+              final Map<String, dynamic> argsMap = Map<String, dynamic>.from(args);
               // Support both "name" (SceneKit) and "entityName" (RealityKit) keys
-              final nodeName = argsMap["name"] as String? ??
-                  argsMap["entityName"] as String?;
+              final nodeName = argsMap["name"] as String? ?? argsMap["entityName"] as String?;
               if (nodeName != null) {
                 // RealityKit sends rotation data instead of transform matrix
                 // Create identity matrix for now - the actual rotation is already applied on iOS side
-                final transform = argsMap['transform'] != null
+                final transform = argsMap['transform'] != null 
                     ? MatrixConverter().fromJson(argsMap['transform'] as List)
                     : Matrix4.identity();
                 onRotationEnd!(nodeName, transform);
@@ -209,8 +198,7 @@ class ARObjectManager {
           // Fallback event for when normal plane/point tap fails
           // This can be used for deselecting objects
           if (debug) {
-            print(
-                '🎯 Received onEmptySpaceTap - this can be used for deselecting objects');
+            print('🎯 Received onEmptySpaceTap - this can be used for deselecting objects');
           }
           // You can add a callback here for empty space taps if needed
           // For example: onEmptySpaceTap?.call();
@@ -223,26 +211,26 @@ class ARObjectManager {
             try {
               final args = call.arguments;
               if (args != null && args is Map) {
-                final Map<String, dynamic> argsMap =
-                    Map<String, dynamic>.from(args);
+                final Map<String, dynamic> argsMap = Map<String, dynamic>.from(args);
                 final String nodeName = argsMap['nodeName'] as String;
-
+                
                 final List positionList = argsMap['position'] as List;
                 final Vector3 position = Vector3(
-                    (positionList[0] as num).toDouble(),
-                    (positionList[1] as num).toDouble(),
-                    (positionList[2] as num).toDouble());
-
+                  (positionList[0] as num).toDouble(),
+                  (positionList[1] as num).toDouble(), 
+                  (positionList[2] as num).toDouble()
+                );
+                
                 final List rotationList = argsMap['rotation'] as List;
                 final Vector4 rotation = Vector4(
-                    (rotationList[0] as num).toDouble(),
-                    (rotationList[1] as num).toDouble(),
-                    (rotationList[2] as num).toDouble(),
-                    (rotationList[3] as num).toDouble());
-
+                  (rotationList[0] as num).toDouble(),
+                  (rotationList[1] as num).toDouble(),
+                  (rotationList[2] as num).toDouble(),
+                  (rotationList[3] as num).toDouble()
+                );
+                
                 if (debug) {
-                  print(
-                      '[ARObjectManager] Node $nodeName transformed - Position: $position, Rotation: $rotation');
+                  print('[ARObjectManager] Node $nodeName transformed - Position: $position, Rotation: $rotation');
                 }
                 onNodeTransformed!(nodeName, position, rotation);
               }
@@ -252,20 +240,17 @@ class ARObjectManager {
               }
             }
           } else if (debug) {
-            print(
-                '[ARObjectManager] WARNING: onNodeTransformed callback received but no handler set!');
+            print('[ARObjectManager] WARNING: onNodeTransformed callback received but no handler set!');
           }
           break;
         case 'onSelectionChanged':
           if (debug) {
-            print(
-                '[ARObjectManager] 🔄 RECEIVED onSelectionChanged with arguments: ${call.arguments}');
+            print('[ARObjectManager] 🔄 RECEIVED onSelectionChanged with arguments: ${call.arguments}');
           }
           if (onSelectionChanged != null) {
             final selectedNodeId = call.arguments as String?;
             if (debug) {
-              print(
-                  '[ARObjectManager] 🔄 Calling onSelectionChanged handler with: $selectedNodeId');
+              print('[ARObjectManager] 🔄 Calling onSelectionChanged handler with: $selectedNodeId');
             }
             onSelectionChanged!(selectedNodeId);
           }
@@ -302,13 +287,11 @@ class ARObjectManager {
       });
       if (planeAnchor != null) {
         planeAnchor.childNodes.add(node.name);
-        String? nodeName = await _channel.invokeMethod<String>(
-            'addNodeToPlaneAnchor',
+        String? nodeName = await _channel.invokeMethod<String>('addNodeToPlaneAnchor',
             {'node': node.toMap(), 'anchor': planeAnchor.toJson()});
         return nodeName; // Return the node name directly from native side
       } else {
-        String? nodeName =
-            await _channel.invokeMethod<String>('addNode', node.toMap());
+        String? nodeName = await _channel.invokeMethod<String>('addNode', node.toMap());
         return nodeName; // Return the node name directly from native side
       }
     } on PlatformException {
@@ -324,8 +307,7 @@ class ARObjectManager {
   /// Deep-destroy native + GPU resources for this node
   Future<bool> removeNodeDeep(String nodeId) async {
     try {
-      final result = await _channel
-          .invokeMethod<bool>('removeNodeDeep', {'nodeId': nodeId});
+      final result = await _channel.invokeMethod<bool>('removeNodeDeep', {'nodeId': nodeId});
       return result ?? false;
     } catch (e) {
       if (debug) {
@@ -354,8 +336,7 @@ class ARObjectManager {
     required Float64List transformMatrix,
   }) async {
     try {
-      final result =
-          await _channel.invokeMethod<String>('createNodeFromAsset', {
+      final result = await _channel.invokeMethod<String>('createNodeFromAsset', {
         'uri': uri,
         'transformMatrix': transformMatrix,
       });
@@ -371,8 +352,7 @@ class ARObjectManager {
   /// Optional: expose memory info for diagnostics
   Future<Map<String, dynamic>> getMemoryInfo() async {
     try {
-      final result = await _channel
-          .invokeMethod<Map<dynamic, dynamic>>('getMemoryInfo', {});
+      final result = await _channel.invokeMethod<Map<dynamic, dynamic>>('getMemoryInfo', {});
       return Map<String, dynamic>.from(result ?? {});
     } catch (e) {
       if (debug) {
@@ -392,8 +372,7 @@ class ARObjectManager {
       if (debug) {
         print('ARObjectManager: Enabling transform gestures for node: $nodeId');
       }
-      final result =
-          await _channel.invokeMethod<bool>('enableTransformGestures', nodeId);
+      final result = await _channel.invokeMethod<bool>('enableTransformGestures', nodeId);
       return result ?? false;
     } catch (e) {
       if (debug) {
@@ -407,11 +386,9 @@ class ARObjectManager {
   Future<bool> disableTransformGestures(String nodeId) async {
     try {
       if (debug) {
-        print(
-            'ARObjectManager: Disabling transform gestures for node: $nodeId');
+        print('ARObjectManager: Disabling transform gestures for node: $nodeId');
       }
-      final result =
-          await _channel.invokeMethod<bool>('disableTransformGestures', nodeId);
+      final result = await _channel.invokeMethod<bool>('disableTransformGestures', nodeId);
       return result ?? false;
     } catch (e) {
       if (debug) {
@@ -484,11 +461,9 @@ class ARObjectManager {
   Future<bool> enableHeightLockedPanning({double tolerance = 0.05}) async {
     try {
       if (debug) {
-        print(
-            'ARObjectManager: Enabling height-locked panning with tolerance: ${tolerance}m');
+        print('ARObjectManager: Enabling height-locked panning with tolerance: ${tolerance}m');
       }
-      final result = await _channel.invokeMethod<bool>(
-          'enableHeightLockedPanning', tolerance);
+      final result = await _channel.invokeMethod<bool>('enableHeightLockedPanning', tolerance);
       return result ?? false;
     } catch (e) {
       if (debug) {
@@ -504,8 +479,7 @@ class ARObjectManager {
       if (debug) {
         print('ARObjectManager: Disabling height-locked panning');
       }
-      final result =
-          await _channel.invokeMethod<bool>('disableHeightLockedPanning');
+      final result = await _channel.invokeMethod<bool>('disableHeightLockedPanning');
       return result ?? false;
     } catch (e) {
       if (debug) {
@@ -521,8 +495,7 @@ class ARObjectManager {
   Future<bool> setNodeFloorHeight(String nodeId, double height) async {
     try {
       if (debug) {
-        print(
-            'ARObjectManager: Setting floor height for node $nodeId: ${height}m');
+        print('ARObjectManager: Setting floor height for node $nodeId: ${height}m');
       }
       final result = await _channel.invokeMethod<bool>('setNodeFloorHeight', {
         'nodeId': nodeId,
@@ -545,8 +518,7 @@ class ARObjectManager {
       if (debug) {
         print('ARObjectManager: Getting floor height for node: $nodeId');
       }
-      final result =
-          await _channel.invokeMethod<double?>('getNodeFloorHeight', nodeId);
+      final result = await _channel.invokeMethod<double?>('getNodeFloorHeight', nodeId);
       return result;
     } catch (e) {
       if (debug) {
