@@ -6,8 +6,48 @@ import RealityKit
 /// point and panning treats it as an object above eye level.
 struct CeilingPlacementComponent: Component {}
 
-// MARK: - Floor and ceiling placement
+/// Marks an entity that hangs on a wall. `normal` is level and points from
+/// the wall into the room; panning keeps the entity on the wall's plane.
+struct WallPlacementComponent: Component {
+    var normal: SIMD3<Float>
+}
+
+/// A wall model's bottom stays this far above a known floor.
+private let wallFloorClearance: Float = 0.05
+
+/// Walls farther than this are not offered: the model would be too small to judge.
+private let farthestWall: Float = 6.0
+
+// MARK: - Floor, ceiling and wall placement
 extension IosARViewRealityKit {
+
+    /// The wall at the centre of the screen: the point on it and its level
+    /// normal towards the camera. Nil while no wall is known there.
+    func findWall() -> (position: SIMD3<Float>, normal: SIMD3<Float>)? {
+        guard let frame = arView.session.currentFrame else { return nil }
+        if case .notAvailable = frame.camera.trackingState { return nil }
+        let camera = frame.camera.transform.columns.3
+        let eye = SIMD3<Float>(camera.x, camera.y, camera.z)
+        let center = CGPoint(x: arView.bounds.midX, y: arView.bounds.midY)
+
+        for target in [ARRaycastQuery.Target.existingPlaneGeometry, .estimatedPlane] {
+            for hit in arView.raycast(from: center, allowing: target, alignment: .vertical) {
+                // A plane's normal is its y axis.
+                let axes = (hit.anchor as? ARPlaneAnchor)?.transform ?? hit.worldTransform
+                var normal = SIMD3<Float>(axes.columns.1.x, 0, axes.columns.1.z)
+                // A wall's normal is level; a slanted surface is no wall to hang on.
+                guard simd_length(normal) > 0.9 else { continue }
+                normal = simd_normalize(normal)
+                let position = SIMD3<Float>(
+                    hit.worldTransform.columns.3.x, hit.worldTransform.columns.3.y, hit.worldTransform.columns.3.z)
+                guard simd_distance(position, eye) <= farthestWall else { continue }
+                if simd_dot(normal, eye - position) < 0 { normal = -normal }
+                print("📐 Wall: \(position) normal \(normal) from \(target == .existingPlaneGeometry ? "a plane" : "an estimate")")
+                return (position, normal)
+            }
+        }
+        return nil
+    }
 
     /// World height of the floor under the camera, nil while none is known.
     func estimateFloorY() -> Float? {
@@ -81,8 +121,41 @@ extension IosARViewRealityKit {
             entity.components.remove(CeilingPlacementComponent.self)
         }
         setGroundingShadow(entity, casts: !ceiling)
-        reseatAccentLights(for: entity, ceiling: ceiling)
+        reseatAccentLights(for: entity, aim: ceiling ? .fromBelow : .fromAbove)
         print("📐 Placement: \(entity.name) → \(ceiling ? "ceiling" : "floor") at y=\(worldY)")
+    }
+
+    /// Hangs the entity on the wall its anchor is on. The anchor's +Z is the
+    /// wall's normal; the back of the model's bounds (a model's front is its
+    /// +Z) goes on the wall and the centre of their face on the anchor, lifted
+    /// when the model would reach into a known floor.
+    func applyWallPlacement(_ entity: Entity) {
+        guard let anchor = entity.parent else { return }
+        let bounds = entity.visualBounds(relativeTo: anchor)
+        if bounds.isEmpty {
+            print("⚠️ Placement: no bounds for \(entity.name), hanging it by its origin")
+        } else {
+            let back = SIMD3<Float>(bounds.center.x, bounds.center.y, bounds.min.z)
+            entity.setPosition(entity.position(relativeTo: anchor) - back, relativeTo: anchor)
+            if let floorY = estimateFloorY() {
+                let bottom = entity.visualBounds(relativeTo: nil).min.y
+                if bottom < floorY + wallFloorClearance {
+                    var position = entity.position(relativeTo: nil)
+                    position.y += floorY + wallFloorClearance - bottom
+                    entity.setPosition(position, relativeTo: nil)
+                }
+            }
+        }
+
+        var normal = anchor.convert(direction: SIMD3<Float>(0, 0, 1), to: nil)
+        normal.y = 0
+        normal = simd_length(normal) > 1e-4 ? simd_normalize(normal) : SIMD3<Float>(0, 0, 1)
+        WallPlacementComponent.registerComponent()
+        entity.components.set(WallPlacementComponent(normal: normal))
+        entity.components.remove(CeilingPlacementComponent.self)
+        setGroundingShadow(entity, casts: false)
+        reseatAccentLights(for: entity, aim: .fromFront)
+        print("📐 Placement: \(entity.name) → wall at \(entity.position(relativeTo: nil)), normal \(normal)")
     }
 
     /// A hanging model has no ground under it to shade.
@@ -95,10 +168,13 @@ extension IosARViewRealityKit {
         }
     }
 
+    private enum LightAim { case fromAbove, fromBelow, fromFront }
+
     /// The accent lights sit at fixed offsets from the anchor, which suits a
     /// model standing on it. After a placement change they are aimed at the
-    /// model again: from above for a floor model, from below for a hanging one.
-    private func reseatAccentLights(for entity: Entity, ceiling: Bool) {
+    /// model again: from above for a floor model, from below for a hanging
+    /// one, from the room for a model on a wall (the anchor's +Z).
+    private func reseatAccentLights(for entity: Entity, aim: LightAim) {
         guard let anchor = entity.parent else { return }
         let bounds = entity.visualBounds(relativeTo: anchor)
         guard !bounds.isEmpty else { return }
@@ -106,11 +182,16 @@ extension IosARViewRealityKit {
         let target: SIMD3<Float>
         let keyOffset: SIMD3<Float>
         let rimOffset: SIMD3<Float>
-        if ceiling {
+        switch aim {
+        case .fromBelow:
             target = bounds.center
             keyOffset = SIMD3<Float>(-0.5, -0.5, 0.3)
             rimOffset = SIMD3<Float>(0.5, -0.3, -0.4)
-        } else {
+        case .fromFront:
+            target = bounds.center
+            keyOffset = SIMD3<Float>(-0.5, 0.4, 0.6)
+            rimOffset = SIMD3<Float>(0.5, 0.2, 0.5)
+        case .fromAbove:
             let base = SIMD3<Float>(bounds.center.x, bounds.min.y, bounds.center.z)
             target = base + SIMD3<Float>(0, 0.3, 0)
             keyOffset = SIMD3<Float>(-0.5, 0.5, 0.3)

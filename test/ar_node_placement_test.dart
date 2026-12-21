@@ -6,6 +6,7 @@ import 'package:ar_flutter_plugin_2/models/ar_node.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vector_math/vector_math_64.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -26,6 +27,21 @@ void main() {
         placement: ARNodePlacement.ceiling);
     expect(node.toMap()['placement'], 'ceiling');
     expect(ARNode.fromMap(node.toMap()).placement, ARNodePlacement.ceiling);
+  });
+
+  test('a wall node says so on the channel and survives a round trip', () {
+    final node = ARNode(
+        type: NodeType.webGLB,
+        uri: 'https://x/m.glb',
+        placement: ARNodePlacement.wall);
+    expect(node.toMap()['placement'], 'wall');
+    expect(ARNode.fromMap(node.toMap()).placement, ARNodePlacement.wall);
+  });
+
+  test('an unknown placement reads as the floor', () {
+    final map = ARNode(type: NodeType.webGLB, uri: 'https://x/m.glb').toMap()
+      ..['placement'] = 'sky';
+    expect(ARNode.fromMap(map).placement, ARNodePlacement.floor);
   });
 
   test('setNodePlacement sends the node, the placement and the height',
@@ -65,11 +81,49 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
-    final manager = ARSessionManager(
-        9, _FakeContext(), PlaneDetectionConfig.horizontal);
+    final manager =
+        ARSessionManager(9, _FakeContext(), PlaneDetectionConfig.horizontal);
     expect(await manager.getFloorHeight(), -1.31);
     answer = null;
     expect(await manager.getFloorHeight(), isNull);
+  });
+
+  test('findWall is the point and the unit normal the platform found',
+      () async {
+    const channel = MethodChannel('arsession_10');
+    Object? answer = {
+      'position': [0.5, 1.2, -2.0],
+      'normal': [0.0, 0.0, 2.0],
+    };
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      return call.method == 'findWall' ? answer : null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final manager = ARSessionManager(
+        10, _FakeContext(), PlaneDetectionConfig.horizontalAndVertical);
+    final wall = await manager.findWall();
+    expect(wall!.position, Vector3(0.5, 1.2, -2.0));
+    expect(wall.normal, Vector3(0, 0, 1));
+
+    answer = null;
+    expect(await manager.findWall(), isNull);
+    answer = {
+      'position': [0.5, 1.2],
+      'normal': [0.0, 0.0, 1.0]
+    };
+    expect(await manager.findWall(), isNull);
+    answer = {
+      'position': [0.5, 1.2, -2.0],
+      'normal': [0.0, 0.0, 0.0]
+    };
+    expect(await manager.findWall(), isNull);
+  });
+
+  test('findWall is null on a platform without it', () async {
+    final manager = ARSessionManager(
+        11, _FakeContext(), PlaneDetectionConfig.horizontalAndVertical);
+    expect(await manager.findWall(), isNull);
   });
 }
 

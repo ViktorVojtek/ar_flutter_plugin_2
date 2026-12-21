@@ -273,6 +273,16 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
         case "getFloorHeight":
             result(estimateFloorY().map { Double($0) })
 
+        case "findWall":
+            if let wall = findWall() {
+                result([
+                    "position": [wall.position.x, wall.position.y, wall.position.z].map(Double.init),
+                    "normal": [wall.normal.x, wall.normal.y, wall.normal.z].map(Double.init),
+                ])
+            } else {
+                result(nil)
+            }
+
         case "getAnchorPose":
             if let anchorId = arguments?["anchorId"] as? String,
                let anchor = anchorCollection[anchorId] {

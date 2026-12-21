@@ -45,12 +45,18 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
 
     /// Where the entity's origin is on screen relative to the finger. Nil when
     /// the entity cannot follow the finger: its origin is behind the camera, or
-    /// so close to eye level that every ray runs along its plane.
+    /// the camera is so close to the plane the entity moves in (its height, or
+    /// its wall) that every ray runs along it.
     private func screenOffsetOfOrigin(_ entity: Entity, finger: CGPoint) -> CGPoint? {
         guard let camera = arView.session.currentFrame?.camera else { return nil }
         if case .notAvailable = camera.trackingState { return nil }
         let origin = entity.position(relativeTo: nil)
-        if abs(origin.y - camera.transform.columns.3.y) < 0.2 { return nil }
+        let eye = camera.transform.columns.3
+        if let wall = entity.components[WallPlacementComponent.self] {
+            if abs(simd_dot(SIMD3<Float>(eye.x, eye.y, eye.z) - origin, wall.normal)) < 0.2 { return nil }
+        } else if abs(origin.y - eye.y) < 0.2 {
+            return nil
+        }
         let inCamera = camera.transform.inverse * SIMD4<Float>(origin.x, origin.y, origin.z, 1)
         guard inCamera.z < -0.05, let point = arView.project(origin) else { return nil }
         return CGPoint(x: point.x - finger.x, y: point.y - finger.y)
@@ -69,6 +75,10 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
         else { return }
         let eye = camera.transform.columns.3
         let position = entity.position(relativeTo: nil)
+        if let wall = entity.components[WallPlacementComponent.self] {
+            panOnWall(entity, normal: wall.normal, origin: ray.origin, direction: ray.direction)
+            return
+        }
         let height = position.y - eye.y
         let direction = ray.direction
         let along = simd_length(SIMD2<Float>(direction.x, direction.z))
@@ -80,6 +90,18 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
         let target = along < 1e-6
             ? SIMD3<Float>(eye.x, position.y, eye.z)
             : SIMD3<Float>(eye.x + direction.x / along * reach, position.y, eye.z + direction.z / along * reach)
+        entity.setPosition(target, relativeTo: nil)
+    }
+
+    /// A wall entity goes where the ray meets the wall's plane through its
+    /// origin. A ray along the wall or away from it, or one that meets it
+    /// past the pan limit, leaves the entity where it is.
+    private func panOnWall(_ entity: Entity, normal: SIMD3<Float>, origin: SIMD3<Float>, direction: SIMD3<Float>) {
+        let facing = simd_dot(direction, normal)
+        guard facing < -1e-3 else { return }
+        let distance = simd_dot(entity.position(relativeTo: nil) - origin, normal) / facing
+        let target = origin + direction * distance
+        guard distance > 0, simd_distance(target, origin) <= maxPanDistanceMeters else { return }
         entity.setPosition(target, relativeTo: nil)
     }
 
@@ -241,6 +263,14 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
             panTouchLocation = location
             if panScreenOffset != nil {
                 panUnderFinger()
+            } else if let wall = entity.components[WallPlacementComponent.self] {
+                // Along the wall: right on screen is right along it, up is up.
+                let panScale: Float = 0.004
+                let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), wall.normal))
+                let movement = right * Float(translation.x) * panScale
+                    - SIMD3<Float>(0, 1, 0) * Float(translation.y) * panScale
+                entity.setPosition(entity.position(relativeTo: nil) + movement, relativeTo: nil)
+                recognizer.setTranslation(.zero, in: arView)
             } else if let camera = arView.session.currentFrame?.camera {
                 // Convert 2D pan to 3D movement on the horizontal (XZ) plane
                 let cameraTransform = camera.transform
@@ -367,6 +397,11 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
             
         case .changed:
             guard let entity = selectedEntity else { return }
+            // Turning about the vertical would take a wall model off its wall.
+            guard entity.components[WallPlacementComponent.self] == nil else {
+                recognizer.rotation = 0
+                return
+            }
             
             // Apply rotation around Y axis (vertical/up axis in world space)
             // UIRotationGestureRecognizer: positive = counter-clockwise

@@ -89,6 +89,12 @@ class ArCoreCompatView(
         // to models (see useFixedLighting).
         private const val INDIRECT_LIGHT_INTENSITY = 15_000f // image-based ambient light
         private const val MAIN_LIGHT_INTENSITY = 10_000f     // white light from above
+
+        /** A wall model's bottom stays this far above a known floor, in metres. */
+        private const val WALL_FLOOR_CLEARANCE = 0.05f
+
+        /** Walls farther than this are not offered: the model would be too small to judge. */
+        private const val FARTHEST_WALL = 6f
     }
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -350,8 +356,7 @@ class ArCoreCompatView(
                     panScreenOffset = null
                     if (!isDisposed && record != null) {
                         // Re-anchor where the node was dropped, keeping the anchor's rotation.
-                        val worldPos = record.node.worldPosition
-                        moveAttachmentTo(record, Position(worldPos.x, worldPos.y - record.pivotOffsetY, worldPos.z))
+                        moveAttachmentTo(record, attachmentOf(record))
                         handleGestureEnd("onPanEnd", record.node)
                     }
                 },
@@ -1123,6 +1128,7 @@ class ArCoreCompatView(
                 }
             }
             "getFloorHeight" -> result.success(estimateFloorY())
+            "findWall" -> result.success(findWall())
             "getAnchorPose" -> {
                 val anchorId = (call.argument<String>("anchorId"))
                 val anchorPose = anchorId?.let { anchorRecords[it]?.anchor?.pose }
@@ -1622,6 +1628,7 @@ class ArCoreCompatView(
         val enableScale = nodeMap["enableScaleGestures"] as? Boolean ?: false  // Default: false (disabled)
         val centerOriginOnLoad = nodeMap["centerOriginOnLoad"] as? Boolean ?: true  // Default: true (fixes rotation jump)
         val hangsFromCeiling = nodeMap["placement"] == "ceiling"
+        val hangsOnWall = nodeMap["placement"] == "wall"
 
         val anchorRecord = anchorId?.let { anchorRecords[it] }
         if (anchorId != null && anchorRecord == null) {
@@ -1724,6 +1731,9 @@ class ArCoreCompatView(
                     if (hangsFromCeiling) {
                         modelNode.position = Position(0f, topOffsetY(modelNode), 0f)
                         modelNode.isShadowCaster = false
+                    } else if (hangsOnWall) {
+                        modelNode.position = wallOffset(modelNode)
+                        modelNode.isShadowCaster = false
                     }
                     
                     Log.d(TAG, "✅ Configured model on anchor - AnchorNode: pos=$enablePan,rot=false | ModelNode: rot=$enableRotation, scale=DISABLED (nuclear fix), centerOrigin=$centerOriginOnLoad")
@@ -1751,9 +1761,15 @@ class ArCoreCompatView(
                     enableRotation = enableRotation,
                     enableScale = enableScale,  // Store scale gesture setting
                     hangsFromCeiling = hangsFromCeiling && anchorRecord != null,
-                    pivotOffsetY = if (hangsFromCeiling && anchorRecord != null) modelNode.position.y else 0f
+                    wallNormal = anchorRecord?.takeIf { hangsOnWall }?.let { wallNormalOf(it.anchor.pose) },
+                    pivotOffset = if ((hangsFromCeiling || hangsOnWall) && anchorRecord != null) {
+                        modelNode.position
+                    } else {
+                        Position(0f, 0f, 0f)
+                    }
                 )
                 nodeRecords[nodeId] = nodeRecord
+                if (nodeRecord.wallNormal != null) keepWallNodeAboveFloor(nodeRecord)
 
                 result.success(nodeId)
             } catch (e: CancellationException) {
@@ -1769,6 +1785,74 @@ class ArCoreCompatView(
     /** Local Y that puts the top of the model's bounds on its anchor. */
     private fun topOffsetY(node: ModelNode): Float =
         -(node.center.y + node.halfExtent.y) * node.scale.y
+
+    /**
+     * Local offset that puts the back of the model's bounds (a model's front
+     * is its +Z) on its anchor's wall and the centre of their face on the anchor.
+     */
+    private fun wallOffset(node: ModelNode): Position = Position(
+        -node.center.x * node.scale.x,
+        -node.center.y * node.scale.y,
+        -(node.center.z - node.halfExtent.z) * node.scale.z
+    )
+
+    /** The level normal of a wall anchor: its +Z, out of the wall. */
+    private fun wallNormalOf(pose: Pose): Position {
+        val z = pose.zAxis
+        val length = sqrt(z[0] * z[0] + z[2] * z[2])
+        return if (length > 1e-4f) Position(z[0] / length, 0f, z[2] / length) else Position(0f, 0f, 1f)
+    }
+
+    /** A wall model's bottom stays [WALL_FLOOR_CLEARANCE] above a known floor. */
+    private fun keepWallNodeAboveFloor(record: NodeRecord) {
+        val floorY = estimateFloorY()?.toFloat() ?: return
+        val node = record.node
+        val bottom = node.worldPosition.y + (node.center.y - node.halfExtent.y) * node.scale.y
+        val lift = floorY + WALL_FLOOR_CLEARANCE - bottom
+        if (lift <= 0f) return
+        val attach = attachmentOf(record)
+        moveAttachmentTo(record, Position(attach.x, attach.y + lift, attach.z))
+        Log.d(TAG, "📐 Wall: ${record.id} lifted by $lift above the floor at $floorY")
+    }
+
+    /**
+     * The wall at the centre of the screen: the point on it and its level
+     * normal towards the camera, from a vertical plane, else from a feature or
+     * depth point with an estimated surface normal. Null while none is known.
+     */
+    private fun findWall(): Map<String, List<Double>>? = runCatching {
+        val frame = sceneView.frame ?: return@runCatching null
+        val camera = frame.camera
+        if (camera.trackingState != TrackingState.TRACKING || sceneView.width == 0) return@runCatching null
+        val eye = camera.pose
+        frame.hitTest(sceneView.width / 2f, sceneView.height / 2f).firstNotNullOfOrNull { hit ->
+            val trackable = hit.trackable
+            // A plane's or an oriented point's normal is its y axis.
+            val axis = when {
+                trackable is Plane && trackable.type == Plane.Type.VERTICAL &&
+                    trackable.isPoseInPolygon(hit.hitPose) -> trackable.centerPose.yAxis
+                trackable is Point &&
+                    trackable.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL -> hit.hitPose.yAxis
+                trackable is com.google.ar.core.DepthPoint -> hit.hitPose.yAxis
+                else -> null
+            } ?: return@firstNotNullOfOrNull null
+            // A wall's normal is level; a slanted surface is no wall to hang on.
+            val level = sqrt(axis[0] * axis[0] + axis[2] * axis[2])
+            if (level < 0.9f || hit.distance > FARTHEST_WALL) return@firstNotNullOfOrNull null
+            val at = hit.hitPose
+            var nx = axis[0] / level
+            var nz = axis[2] / level
+            if (nx * (eye.tx() - at.tx()) + nz * (eye.tz() - at.tz()) < 0f) {
+                nx = -nx
+                nz = -nz
+            }
+            Log.d(TAG, "📐 Wall: (${at.tx()}, ${at.ty()}, ${at.tz()}) normal ($nx, 0, $nz) from ${trackable.javaClass.simpleName}")
+            mapOf(
+                "position" to listOf(at.tx(), at.ty(), at.tz()).map(Float::toDouble),
+                "normal" to listOf(nx, 0f, nz).map(Float::toDouble)
+            )
+        }
+    }.getOrNull()
 
     /** World height of the floor under the camera, null while none is known. */
     private fun estimateFloorY(): Double? = runCatching {
@@ -1787,10 +1871,26 @@ class ArCoreCompatView(
             ?.toDouble()
     }.getOrNull()
 
+    /** World offset of the node's origin from its attachment point. */
+    private fun worldPivotOffset(record: NodeRecord): Position {
+        val local = record.pivotOffset
+        val pose = record.anchorId?.let { anchorRecords[it] }?.anchor?.pose ?: return local
+        val world = pose.rotateVector(floatArrayOf(local.x, local.y, local.z))
+        return Position(world[0], world[1], world[2])
+    }
+
+    /** Where the node is attached: its origin less its pivot offset. */
+    private fun attachmentOf(record: NodeRecord): Position {
+        val world = record.node.worldPosition
+        val offset = worldPivotOffset(record)
+        return Position(world.x - offset.x, world.y - offset.y, world.z - offset.z)
+    }
+
     /**
-     * Moves an anchored node so that its attachment point (its origin, or the
-     * top of a hanging node) is at [attach]. The anchor is replaced so tracking
-     * keeps the node there; without a session the node is moved in place.
+     * Moves an anchored node so that its attachment point (its origin, the
+     * top of a hanging node, or the back of a wall node) is at [attach]. The
+     * anchor is replaced so tracking keeps the node there; without a session
+     * the node is moved in place.
      */
     private fun moveAttachmentTo(record: NodeRecord, attach: Position) {
         val anchorRec = record.anchorId?.let { anchorRecords[it] }
@@ -1805,9 +1905,10 @@ class ArCoreCompatView(
             anchorRec.anchor.detach()
             anchorRec.anchor = newAnchor
             anchorRec.node.anchor = newAnchor
-            record.node.position = Position(0f, record.pivotOffsetY, 0f)
+            record.node.position = record.pivotOffset
         } else {
-            record.node.worldPosition = Position(attach.x, attach.y + record.pivotOffsetY, attach.z)
+            val offset = worldPivotOffset(record)
+            record.node.worldPosition = Position(attach.x + offset.x, attach.y + offset.y, attach.z + offset.z)
         }
     }
 
@@ -1818,7 +1919,7 @@ class ArCoreCompatView(
     private fun applyPlacement(record: NodeRecord, ceiling: Boolean, attachY: Float) {
         val world = record.node.worldPosition
         record.hangsFromCeiling = ceiling
-        record.pivotOffsetY = if (ceiling) topOffsetY(record.node) else 0f
+        record.pivotOffset = Position(0f, if (ceiling) topOffsetY(record.node) else 0f, 0f)
         record.node.isShadowCaster = !ceiling
         moveAttachmentTo(record, Position(world.x, attachY, world.z))
         Log.d(TAG, "📐 Placement: ${record.id} → ${if (ceiling) "ceiling" else "floor"} at y=$attachY")
@@ -1840,14 +1941,21 @@ class ArCoreCompatView(
 
     /**
      * Where the node's origin is on screen relative to the finger. Null when the
-     * node cannot follow the finger: its origin is behind the camera, or so
-     * close to eye level that every ray runs along its plane.
+     * node cannot follow the finger: its origin is behind the camera, or the
+     * camera is so close to the plane the node moves in (its height, or its
+     * wall) that every ray runs along it.
      */
     private fun screenOffsetOfOrigin(record: NodeRecord): FloatArray? {
         val camera = sceneView.frame?.camera ?: return null
         if (camera.trackingState != TrackingState.TRACKING) return null
         val origin = record.node.worldPosition
-        if (abs(origin.y - camera.pose.ty()) < 0.2f) return null
+        val wall = record.wallNormal
+        if (wall != null) {
+            val fromWall = (camera.pose.tx() - origin.x) * wall.x + (camera.pose.tz() - origin.z) * wall.z
+            if (abs(fromWall) < 0.2f) return null
+        } else if (abs(origin.y - camera.pose.ty()) < 0.2f) {
+            return null
+        }
         val clip = FloatArray(4)
         android.opengl.Matrix.multiplyMV(
             clip, 0, viewProjection(camera), 0, floatArrayOf(origin.x, origin.y, origin.z, 1f), 0
@@ -1886,6 +1994,10 @@ class ArCoreCompatView(
 
         val node = record.node
         val position = node.worldPosition
+        record.wallNormal?.let { wall ->
+            panOnWall(node, wall, camera.pose, Position(dirX, dirY, dirZ))
+            return
+        }
         val height = position.y - camera.pose.ty()
         val along = sqrt(dirX * dirX + dirZ * dirZ)
         // Ground distance at which the node is as far from the camera as a pan may take it.
@@ -1905,6 +2017,26 @@ class ArCoreCompatView(
     }
 
     /**
+     * A wall node goes where the ray from the camera meets the wall's plane
+     * through its origin. A ray along the wall or away from it, or one that
+     * meets it past the pan limit, leaves the node where it is.
+     */
+    private fun panOnWall(node: ModelNode, normal: Position, eye: Pose, direction: Position) {
+        val facing = direction.x * normal.x + direction.y * normal.y + direction.z * normal.z
+        if (facing > -1e-3f) return
+        val position = node.worldPosition
+        val t = ((position.x - eye.tx()) * normal.x + (position.y - eye.ty()) * normal.y +
+            (position.z - eye.tz()) * normal.z) / facing
+        if (t <= 0f) return
+        val target = Position(eye.tx() + direction.x * t, eye.ty() + direction.y * t, eye.tz() + direction.z * t)
+        val dx = target.x - eye.tx()
+        val dy = target.y - eye.ty()
+        val dz = target.z - eye.tz()
+        if (sqrt(dx * dx + dy * dy + dz * dz) > maxPanDistanceMeters) return
+        node.worldPosition = target
+    }
+
+    /**
      * Pan step for a node that cannot follow the finger: the finger's movement
      * since the last step, applied along the camera's horizontal right and
      * forward at the node's height (the same mapping iOS uses).
@@ -1916,6 +2048,13 @@ class ArCoreCompatView(
         val dy = (currentTouchY - lastPanTouchY) * metersPerPixel
         lastPanTouchX = currentTouchX
         lastPanTouchY = currentTouchY
+
+        record.wallNormal?.let { wall ->
+            // Along the wall: right on screen is right along it (up × normal), up is up.
+            val position = record.node.worldPosition
+            record.node.worldPosition = Position(position.x + wall.z * dx, position.y - dy, position.z - wall.x * dx)
+            return
+        }
 
         // The camera looks along -Z; keep the horizontal part.
         val zAxis = camera.pose.zAxis
@@ -2641,7 +2780,8 @@ class ArCoreCompatView(
         val enableRotation: Boolean,
         val enableScale: Boolean,  // Controls pinch/zoom gestures
         var hangsFromCeiling: Boolean = false,  // Top of the model on the anchor, panning keeps its height
-        var pivotOffsetY: Float = 0f  // Local Y that puts the attachment point on the anchor (0 for a floor node)
+        val wallNormal: Position? = null,  // Out of the wall for a wall node; panning keeps it on the wall
+        var pivotOffset: Position = Position(0f, 0f, 0f)  // Local offset that puts the attachment point on the anchor
     )
 
     /**
