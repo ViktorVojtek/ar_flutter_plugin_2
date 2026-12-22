@@ -73,6 +73,22 @@ void main() {
         isFalse);
   });
 
+  test('settleOnWall sends the node and is false on a platform without it',
+      () async {
+    const channel = MethodChannel('arobjects_13');
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    expect(await ARObjectManager(13).settleOnWall('node-1'), isTrue);
+    expect(calls.single.method, 'settleOnWall');
+    expect(calls.single.arguments, {'nodeId': 'node-1'});
+    expect(await ARObjectManager(14).settleOnWall('node-1'), isFalse);
+  });
+
   test('getFloorHeight is the platform answer, null when there is none',
       () async {
     const channel = MethodChannel('arsession_9');

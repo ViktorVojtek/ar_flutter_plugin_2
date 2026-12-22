@@ -110,6 +110,9 @@ class ArCoreCompatView(
         private const val WALL_SNAP_REACH = 0.4f
         private const val WALL_SNAP_MARGIN = 0.3f
 
+        /** A wall seen flatter than this (cosine to its normal) takes no model that waits for a wall. */
+        private const val WALL_SETTLE_FACING = 0.35f
+
         /** How far a plane may turn a wall model: after a drag or a plane update, and after the user turned it. */
         private const val WALL_SNAP_TURN = 0.7853982f  // 45°
         private const val WALL_SNAP_TURN_AFTER_TURNING = 0.34906584f  // 20°
@@ -1582,6 +1585,10 @@ class ArCoreCompatView(
                     result.success(false)
                 }
             }
+            "settleOnWall" -> {
+                val record = ((call.arguments as? Map<*, *>)?.get("nodeId") as? String)?.let { nodeRecords[it] }
+                result.success(record != null && settleOnWall(record))
+            }
             "removeNode" -> {
                 val name = (call.arguments as? Map<*, *>)?.get("name") as? String
                 if (name != null && removeNode(name)) {
@@ -1932,16 +1939,80 @@ class ArCoreCompatView(
         record.followsPlanes = true
         if (turn < 0.5f * PI.toFloat() / 180 && abs(offset) < 0.005f) return@runCatching true
 
-        val signed = atan2(normal.z * target.x - normal.x * target.z, normal.x * target.x + normal.z * target.z)
-        val yaw = record.wallYaw + signed
-        record.node.quaternion = dev.romainguy.kotlin.math.Quaternion(0f, sin(yaw / 2), 0f, cos(yaw / 2))
-        followWallTurn(record)
+        faceAlong(record, normal, target)
         moveAttachmentTo(
             record, Position(back.x - target.x * offset, back.y, back.z - target.z * offset)
         )
         if (turn > 2f * PI.toFloat() / 180 || abs(offset) > 0.02f) {
             Log.d(TAG, "📐 Wall snap: ${record.id} turned ${turn * 180 / PI}°, moved $offset m onto a wall plane")
         }
+        true
+    }.getOrDefault(false)
+
+    /** Turns a wall node that faces [from] to face [to], both level, about its back's vertical. */
+    private fun faceAlong(record: NodeRecord, from: Position, to: Position) {
+        val yaw = record.wallYaw + atan2(from.z * to.x - from.x * to.z, from.x * to.x + from.z * to.z)
+        record.node.quaternion = dev.romainguy.kotlin.math.Quaternion(0f, sin(yaw / 2), 0f, cos(yaw / 2))
+        followWallTurn(record)
+    }
+
+    /**
+     * Hangs a wall node placed without a known wall on the nearest detected
+     * one behind or in front of it as the camera sees it, so it stays where it
+     * is on screen, however far it is from that wall and however it is turned.
+     * False while there is no such wall or a gesture holds the node.
+     */
+    private fun settleOnWall(record: NodeRecord): Boolean = runCatching {
+        val facing = record.wallNormal ?: return@runCatching false
+        if (record === panRecord || record.node === currentlyRotatingNode) return@runCatching false
+        val session = sceneView.session ?: return@runCatching false
+        val camera = sceneView.frame?.camera ?: return@runCatching false
+        if (camera.trackingState != TrackingState.TRACKING) return@runCatching false
+        val eye = camera.pose
+        val back = attachmentOf(record)
+        val away = sqrt(
+            (back.x - eye.tx()) * (back.x - eye.tx()) + (back.y - eye.ty()) * (back.y - eye.ty()) +
+                (back.z - eye.tz()) * (back.z - eye.tz())
+        )
+        if (away < 0.1f) return@runCatching false
+        val ray = Position((back.x - eye.tx()) / away, (back.y - eye.ty()) / away, (back.z - eye.tz()) / away)
+
+        var nearest = FARTHEST_WALL
+        var wall: Pair<Position, Position>? = null  // point, normal
+        for (plane in session.getAllTrackables(Plane::class.java)) {
+            if (plane.type != Plane.Type.VERTICAL || plane.trackingState != TrackingState.TRACKING ||
+                plane.subsumedBy != null
+            ) continue
+            val pose = plane.centerPose
+            val axis = pose.yAxis
+            val level = sqrt(axis[0] * axis[0] + axis[2] * axis[2])
+            if (level < 0.9f) continue
+            var nx = axis[0] / level
+            var nz = axis[2] / level
+            var toEye = (eye.tx() - pose.tx()) * nx + (eye.tz() - pose.tz()) * nz
+            if (toEye < 0f) {
+                nx = -nx
+                nz = -nz
+                toEye = -toEye
+            }
+            val approach = -(ray.x * nx + ray.z * nz)
+            if (approach < WALL_SETTLE_FACING) continue
+            val distance = toEye / approach
+            if (distance > nearest) continue
+            val at = Position(eye.tx() + ray.x * distance, eye.ty() + ray.y * distance, eye.tz() + ray.z * distance)
+            val onPlane = pose.inverse().transformPoint(floatArrayOf(at.x, at.y, at.z))
+            if (abs(onPlane[0]) > plane.extentX / 2 + WALL_SNAP_MARGIN ||
+                abs(onPlane[2]) > plane.extentZ / 2 + WALL_SNAP_MARGIN
+            ) continue
+            nearest = distance
+            wall = at to Position(nx, 0f, nz)
+        }
+        val (at, normal) = wall ?: return@runCatching false
+        faceAlong(record, facing, normal)
+        moveAttachmentTo(record, at)
+        keepWallNodeAboveFloor(record)
+        record.followsPlanes = true
+        Log.d(TAG, "📐 Wall settled: ${record.id} moved from $away m to $nearest m from the camera")
         true
     }.getOrDefault(false)
 
