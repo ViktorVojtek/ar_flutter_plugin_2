@@ -13,7 +13,8 @@ import 'package:ar_flutter_plugin_2/datatypes/node_types.dart';
 /// [wall]: the anchor is a point on a wall with its +Z axis out of the wall
 /// (see `ARSessionManager.findWall`); the back of the model's bounds (a
 /// model's front is its +Z) is on the wall and their centre on the anchor,
-/// panning keeps the model on the wall and it does not rotate.
+/// panning keeps the model on the wall, turning pivots about the middle of
+/// its back, and a detected wall plane near it pulls it flat onto itself.
 enum ARNodePlacement { floor, ceiling, wall }
 
 /// ARNode is the model class for node-tree objects.

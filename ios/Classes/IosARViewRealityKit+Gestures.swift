@@ -362,6 +362,11 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
                 if debugGesturesEnabled {
                     print("🖐️ Pan ended on: \(entity.name)")
                 }
+                if var wall = entity.components[WallPlacementComponent.self] {
+                    wall.followsPlanes = true
+                    entity.components.set(wall)
+                    snapToWall(entity, maxTurn: wallSnapTurn)
+                }
             }
             selectedEntity = nil
             endPanFollowing()
@@ -397,11 +402,6 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
             
         case .changed:
             guard let entity = selectedEntity else { return }
-            // Turning about the vertical would take a wall model off its wall.
-            guard entity.components[WallPlacementComponent.self] == nil else {
-                recognizer.rotation = 0
-                return
-            }
             
             // Apply rotation around Y axis (vertical/up axis in world space)
             // UIRotationGestureRecognizer: positive = counter-clockwise
@@ -412,9 +412,13 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
             // Create rotation quaternion around world Y-axis
             let rotationQuat = simd_quatf(angle: rotation, axis: [0, 1, 0])
             
-            // Apply rotation in world space by getting world orientation, rotating, and setting back
-            let worldOrientation = entity.orientation(relativeTo: nil)
-            entity.setOrientation(rotationQuat * worldOrientation, relativeTo: nil)
+            if entity.components[WallPlacementComponent.self] != nil {
+                turnOnWall(entity, by: rotationQuat)
+            } else {
+                // Apply rotation in world space by getting world orientation, rotating, and setting back
+                let worldOrientation = entity.orientation(relativeTo: nil)
+                entity.setOrientation(rotationQuat * worldOrientation, relativeTo: nil)
+            }
             
             // Reset rotation
             recognizer.rotation = 0
@@ -443,6 +447,13 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
                 
                 if debugGesturesEnabled {
                     print("🔄 Rotation ended on: \(entity.name)")
+                }
+                // A turn close to a wall plane settles flat on it; a bigger one
+                // is the user's, and planes leave it alone until the next drag.
+                if var wall = entity.components[WallPlacementComponent.self],
+                   !snapToWall(entity, maxTurn: wallSnapTurnAfterTurning) {
+                    wall.followsPlanes = false
+                    entity.components.set(wall)
                 }
             }
             selectedEntity = nil

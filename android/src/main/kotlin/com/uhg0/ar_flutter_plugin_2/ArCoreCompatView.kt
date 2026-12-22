@@ -56,7 +56,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 import kotlin.math.sqrt
 import kotlin.math.abs
+import kotlin.math.PI
+import kotlin.math.acos
 import kotlin.math.atan
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlin.math.tan
 import dev.romainguy.kotlin.math.Float4
 import dev.romainguy.kotlin.math.length
@@ -95,6 +100,18 @@ class ArCoreCompatView(
 
         /** Walls farther than this are not offered: the model would be too small to judge. */
         private const val FARTHEST_WALL = 6f
+
+        /**
+         * A detected wall plane pulls a wall model onto itself from no farther
+         * than this in front of or behind its back, and from this far past the
+         * plane's edges, in metres.
+         */
+        private const val WALL_SNAP_REACH = 0.4f
+        private const val WALL_SNAP_MARGIN = 0.3f
+
+        /** How far a plane may turn a wall model: after a drag or a plane update, and after the user turned it. */
+        private const val WALL_SNAP_TURN = 0.7853982f  // 45°
+        private const val WALL_SNAP_TURN_AFTER_TURNING = 0.34906584f  // 20°
     }
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -357,6 +374,10 @@ class ArCoreCompatView(
                     if (!isDisposed && record != null) {
                         // Re-anchor where the node was dropped, keeping the anchor's rotation.
                         moveAttachmentTo(record, attachmentOf(record))
+                        if (record.wallBack != null) {
+                            record.followsPlanes = true
+                            snapToWall(record, WALL_SNAP_TURN)
+                        }
                         handleGestureEnd("onPanEnd", record.node)
                     }
                 },
@@ -520,6 +541,13 @@ class ArCoreCompatView(
                         currentlyRotatingNode = null  // Stop per-frame enforcement
                         rotationStartScale = null
                         rotationStartWorldY = null
+
+                        // A turn close to a wall plane settles flat on it; a bigger one
+                        // is the user's, and planes leave it alone until the next drag.
+                        record?.takeIf { it.wallBack != null }?.let { wall ->
+                            followWallTurn(wall)
+                            if (!snapToWall(wall, WALL_SNAP_TURN_AFTER_TURNING)) wall.followsPlanes = false
+                        }
                         
                         handleGestureEnd("onRotationEnd", node)
                     }
@@ -1762,6 +1790,11 @@ class ArCoreCompatView(
                     enableScale = enableScale,  // Store scale gesture setting
                     hangsFromCeiling = hangsFromCeiling && anchorRecord != null,
                     wallNormal = anchorRecord?.takeIf { hangsOnWall }?.let { wallNormalOf(it.anchor.pose) },
+                    wallBack = if (hangsOnWall && anchorRecord != null) {
+                        modelNode.position.let { Position(-it.x, -it.y, -it.z) }
+                    } else {
+                        null
+                    },
                     pivotOffset = if ((hangsFromCeiling || hangsOnWall) && anchorRecord != null) {
                         modelNode.position
                     } else {
@@ -1769,7 +1802,10 @@ class ArCoreCompatView(
                     }
                 )
                 nodeRecords[nodeId] = nodeRecord
-                if (nodeRecord.wallNormal != null) keepWallNodeAboveFloor(nodeRecord)
+                if (nodeRecord.wallBack != null) {
+                    keepWallNodeAboveFloor(nodeRecord)
+                    snapToWall(nodeRecord, WALL_SNAP_TURN)
+                }
 
                 result.success(nodeId)
             } catch (e: CancellationException) {
@@ -1813,6 +1849,105 @@ class ArCoreCompatView(
         val attach = attachmentOf(record)
         moveAttachmentTo(record, Position(attach.x, attach.y + lift, attach.z))
         Log.d(TAG, "📐 Wall: ${record.id} lifted by $lift above the floor at $floorY")
+    }
+
+    /** [back] turned about the vertical by [yaw] radians. */
+    private fun turnedAboutVertical(back: Position, yaw: Float): Position {
+        val c = cos(yaw)
+        val s = sin(yaw)
+        return Position(c * back.x + s * back.z, back.y, -s * back.x + c * back.z)
+    }
+
+    private fun yawOf(node: Node): Float = node.quaternion.let { 2f * atan2(it.y, it.w) }
+
+    /**
+     * After a wall node turned about its origin, moves it so the middle of its
+     * back is where it was, and turns its wall normal with it.
+     */
+    private fun followWallTurn(record: NodeRecord) {
+        val back = record.wallBack ?: return
+        val yaw = yawOf(record.node)
+        if (abs(yaw - record.wallYaw) < 1e-5f) return
+        val before = turnedAboutVertical(back, record.wallYaw)
+        val after = turnedAboutVertical(back, yaw)
+        val position = record.node.position
+        record.node.position = Position(
+            position.x + before.x - after.x, position.y, position.z + before.z - after.z
+        )
+        record.wallYaw = yaw
+        record.pivotOffset = Position(-after.x, -after.y, -after.z)
+        val pose = record.anchorId?.let { anchorRecords[it] }?.anchor?.pose ?: return
+        val facing = pose.rotateVector(floatArrayOf(sin(yaw), 0f, cos(yaw)))
+        val level = sqrt(facing[0] * facing[0] + facing[2] * facing[2])
+        if (level > 1e-4f) record.wallNormal = Position(facing[0] / level, 0f, facing[2] / level)
+    }
+
+    /**
+     * Turns the wall node about its back's vertical and moves it along its
+     * normal so its back lies on the nearest detected wall plane: one within
+     * reach of its back and at most [maxTurn] radians away from its facing.
+     * Returns whether such a plane was found.
+     */
+    private fun snapToWall(record: NodeRecord, maxTurn: Float): Boolean = runCatching {
+        val normal = record.wallNormal ?: return@runCatching false
+        val session = sceneView.session ?: return@runCatching false
+        val back = attachmentOf(record)
+
+        var best: Triple<Position, Float, Float>? = null  // normal, offset, turn
+        for (plane in session.getAllTrackables(Plane::class.java)) {
+            if (plane.type != Plane.Type.VERTICAL || plane.trackingState != TrackingState.TRACKING ||
+                plane.subsumedBy != null
+            ) continue
+            val pose = plane.centerPose
+            val axis = pose.yAxis
+            val level = sqrt(axis[0] * axis[0] + axis[2] * axis[2])
+            if (level < 0.9f) continue
+            var nx = axis[0] / level
+            var nz = axis[2] / level
+            if (nx * normal.x + nz * normal.z < 0f) {
+                nx = -nx
+                nz = -nz
+            }
+            val turn = acos((nx * normal.x + nz * normal.z).coerceIn(-1f, 1f))
+            if (turn > maxTurn) continue
+            val offset = (back.x - pose.tx()) * nx + (back.z - pose.tz()) * nz
+            if (abs(offset) > WALL_SNAP_REACH) continue
+            val onPlane = pose.inverse().transformPoint(floatArrayOf(back.x, back.y, back.z))
+            if (abs(onPlane[0]) > plane.extentX / 2 + WALL_SNAP_MARGIN ||
+                abs(onPlane[2]) > plane.extentZ / 2 + WALL_SNAP_MARGIN
+            ) continue
+            val found = best
+            if (found != null && abs(found.second) + found.third / 4 <= abs(offset) + turn / 4) continue
+            best = Triple(Position(nx, 0f, nz), offset, turn)
+        }
+        val (target, offset, turn) = best ?: return@runCatching false
+        record.followsPlanes = true
+        if (turn < 0.5f * PI.toFloat() / 180 && abs(offset) < 0.005f) return@runCatching true
+
+        val signed = atan2(normal.z * target.x - normal.x * target.z, normal.x * target.x + normal.z * target.z)
+        val yaw = record.wallYaw + signed
+        record.node.quaternion = dev.romainguy.kotlin.math.Quaternion(0f, sin(yaw / 2), 0f, cos(yaw / 2))
+        followWallTurn(record)
+        moveAttachmentTo(
+            record, Position(back.x - target.x * offset, back.y, back.z - target.z * offset)
+        )
+        if (turn > 2f * PI.toFloat() / 180 || abs(offset) > 0.02f) {
+            Log.d(TAG, "📐 Wall snap: ${record.id} turned ${turn * 180 / PI}°, moved $offset m onto a wall plane")
+        }
+        true
+    }.getOrDefault(false)
+
+    /**
+     * A wall plane that appears or grows pulls the wall nodes near it onto
+     * itself, unless one is held by a gesture or was turned off its wall.
+     */
+    private fun snapWallNodesToPlanes() {
+        val rotating = currentlyRotatingNode
+        for (record in nodeRecords.values) {
+            if (record.wallBack == null || !record.followsPlanes) continue
+            if (record === panRecord || record.node === rotating) continue
+            snapToWall(record, WALL_SNAP_TURN)
+        }
     }
 
     /**
@@ -2284,6 +2419,15 @@ class ArCoreCompatView(
         // A held finger keeps its node while the phone moves.
         if (panScreenOffset != null) {
             panRecord?.takeIf { nodeRecords[it.id] === it }?.let(::panStep)
+        }
+
+        // A wall node turned by the rotate gesture keeps its back where it was.
+        currentlyRotatingNode?.let(::findNodeRecord)?.takeIf { it.wallBack != null }?.let(::followWallTurn)
+
+        if (nodeRecords.values.any { it.wallBack != null } &&
+            frame.getUpdatedTrackables(Plane::class.java).any { it.type == Plane.Type.VERTICAL }
+        ) {
+            snapWallNodesToPlanes()
         }
 
         // 🔥 CRITICAL: Per-frame scale enforcement during rotation
@@ -2780,7 +2924,10 @@ class ArCoreCompatView(
         val enableRotation: Boolean,
         val enableScale: Boolean,  // Controls pinch/zoom gestures
         var hangsFromCeiling: Boolean = false,  // Top of the model on the anchor, panning keeps its height
-        val wallNormal: Position? = null,  // Out of the wall for a wall node; panning keeps it on the wall
+        var wallNormal: Position? = null,  // Out of the wall for a wall node; panning keeps it on the wall
+        val wallBack: Position? = null,  // Middle of a wall node's back, unturned, from its origin; turns pivot on it
+        var wallYaw: Float = 0f,  // The turn about the vertical that wallBack and pivotOffset follow
+        var followsPlanes: Boolean = true,  // Whether a detected wall plane may still pull the wall node onto itself
         var pivotOffset: Position = Position(0f, 0f, 0f)  // Local offset that puts the attachment point on the anchor
     )
 

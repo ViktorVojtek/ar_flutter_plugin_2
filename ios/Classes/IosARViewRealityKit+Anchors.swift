@@ -87,6 +87,7 @@ extension IosARViewRealityKit {
                 handlePlaneDetected(planeAnchor: planeAnchor)
             }
         }
+        snapWallEntitiesIfWallsChanged(anchors)
     }
     
     func session(_ session: ARSession, didUpdate anchors: [ARAnchor]) {
@@ -94,6 +95,13 @@ extension IosARViewRealityKit {
             if let planeAnchor = anchor as? ARPlaneAnchor {
                 handlePlaneUpdated(planeAnchor: planeAnchor)
             }
+        }
+        snapWallEntitiesIfWallsChanged(anchors)
+    }
+
+    private func snapWallEntitiesIfWallsChanged(_ anchors: [ARAnchor]) {
+        if anchors.contains(where: { ($0 as? ARPlaneAnchor)?.alignment == .vertical }) {
+            snapWallEntitiesToPlanes()
         }
     }
     
