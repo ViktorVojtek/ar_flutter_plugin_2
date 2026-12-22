@@ -2383,6 +2383,7 @@ class ArCoreCompatView(
                     // Instead, our custom onMove callback uses screenToWorld which works perfectly
                     // The onMove callback is configured when adding nodes to this anchor
                 }
+                showWhileAnchorPaused(anchorNode)
                 sceneView.addChildNode(anchorNode)
                 anchorRecords[name] = AnchorRecord(name, anchor, anchorNode)
                 Log.d(TAG, "✅ Created AnchorNode '$name' (onMove callbacks will be configured when nodes are added)")
@@ -2489,6 +2490,44 @@ class ArCoreCompatView(
         sendPlaneUpdates(frame)
         sendLightingUpdate(frame)
         reportTrackingPause(frame)
+        reanchorDroppedAnchors(frame)
+    }
+
+    /**
+     * Keeps an anchored model in view where it was while ARCore cannot track
+     * its anchor, as in the dark or after a tracking reset. SceneView shows
+     * an anchor node only while its anchor tracks, so the model vanished, and
+     * for good once ARCore dropped the anchor ([reanchorDroppedAnchors]).
+     */
+    private fun showWhileAnchorPaused(node: AnchorNode) {
+        node.visibleTrackingStates = setOf(TrackingState.TRACKING, TrackingState.PAUSED)
+        node.onTrackingStateChanged = { state -> Log.d(TAG, "⚓ Anchor '${node.name}': $state") }
+    }
+
+    /**
+     * ARCore drops anchors it cannot recover after a tracking reset. Once the
+     * camera tracks again, a dropped anchor is replaced by one where its node
+     * last was. That spot is in ARCore's new world, so it may not be where the
+     * model stood in the room; the user can drag it back.
+     */
+    private fun reanchorDroppedAnchors(frame: Frame) {
+        if (frame.camera.trackingState != TrackingState.TRACKING) return
+        val session = sceneView.session ?: return
+        anchorRecords.values.filter { it.anchor.trackingState == TrackingState.STOPPED }.forEach { record ->
+            val position = record.node.worldPosition
+            val rotation = record.node.worldQuaternion
+            val anchor = runCatching {
+                session.createAnchor(
+                    Pose(
+                        floatArrayOf(position.x, position.y, position.z),
+                        floatArrayOf(rotation.x, rotation.y, rotation.z, rotation.w)
+                    )
+                )
+            }.getOrNull() ?: return@forEach
+            record.anchor = anchor
+            record.node.anchor = anchor
+            Log.d(TAG, "⚓ Re-anchored '${record.id}': ARCore had dropped its anchor")
+        }
     }
 
     /**
@@ -3047,8 +3086,9 @@ class ArCoreCompatView(
                     
                     // Create AnchorNode
                     val anchorNode = AnchorNode(sceneView.engine, anchor)
+                    showWhileAnchorPaused(anchorNode)
                     sceneView.addChildNode(anchorNode)
-                    
+
                     // Store in records
                     val anchorRecord = AnchorRecord(
                         id = anchorState.id,
