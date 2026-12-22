@@ -6,11 +6,10 @@ import RealityKit
 /// point and panning treats it as an object above eye level.
 struct CeilingPlacementComponent: Component {}
 
-/// Marks an entity that hangs on a wall. Panning keeps it on the wall's
-/// plane and turning it pivots about the middle of its back.
+/// Marks an entity that hangs on a wall: its front (+Z) faces the room.
+/// Panning keeps it on the wall's plane and turning it pivots about the
+/// middle of its back.
 struct WallPlacementComponent: Component {
-    /// Level, from the wall into the room.
-    var normal: SIMD3<Float>
     /// The middle of the model's back, in the entity's own space.
     var back: SIMD3<Float>
     /// Whether a detected wall plane may still pull the model onto itself.
@@ -165,21 +164,25 @@ extension IosARViewRealityKit {
             }
         }
 
-        var normal = anchor.convert(direction: SIMD3<Float>(0, 0, 1), to: nil)
-        normal.y = 0
-        normal = simd_length(normal) > 1e-4 ? simd_normalize(normal) : SIMD3<Float>(0, 0, 1)
         let placed = entity.visualBounds(relativeTo: anchor)
         let backOnAnchor = placed.isEmpty
             ? entity.position(relativeTo: anchor)
             : SIMD3<Float>(placed.center.x, placed.center.y, placed.min.z)
         WallPlacementComponent.registerComponent()
-        entity.components.set(WallPlacementComponent(
-            normal: normal, back: entity.convert(position: backOnAnchor, from: anchor)))
+        entity.components.set(WallPlacementComponent(back: entity.convert(position: backOnAnchor, from: anchor)))
         entity.components.remove(CeilingPlacementComponent.self)
         setGroundingShadow(entity, casts: false)
         reseatAccentLights(for: entity, aim: .fromFront)
-        print("📐 Placement: \(entity.name) → wall at \(entity.position(relativeTo: nil)), normal \(normal)")
-        snapToWall(entity, maxTurn: wallSnapTurn)
+        print("📐 Placement: \(entity.name) → wall at \(entity.position(relativeTo: nil)), normal \(wallFacing(entity))")
+        // The entity joined the scene this frame, too early for a move animation.
+        snapToWall(entity, maxTurn: wallSnapTurn, animated: false)
+    }
+
+    /// Where a wall entity faces: its +Z, level, out of the wall.
+    func wallFacing(_ entity: Entity) -> SIMD3<Float> {
+        var facing = entity.convert(direction: SIMD3<Float>(0, 0, 1), to: nil)
+        facing.y = 0
+        return simd_length(facing) > 1e-4 ? simd_normalize(facing) : SIMD3<Float>(0, 0, 1)
     }
 
     /// Turns the wall entity about its back's vertical and moves it along its
@@ -187,18 +190,19 @@ extension IosARViewRealityKit {
     /// reach of its back and at most `maxTurn` away from its facing. Returns
     /// whether such a plane was found.
     @discardableResult
-    func snapToWall(_ entity: Entity, maxTurn: Float) -> Bool {
+    func snapToWall(_ entity: Entity, maxTurn: Float, animated: Bool = true) -> Bool {
         guard var wall = entity.components[WallPlacementComponent.self],
               let frame = arView.session.currentFrame else { return false }
         let back = entity.convert(position: wall.back, to: nil)
+        let facing = wallFacing(entity)
 
-        var best: (normal: SIMD3<Float>, offset: Float, turn: Float)?
+        var best: (normal: SIMD3<Float>, offset: Float, turn: Float, plane: UUID)?
         for case let plane as ARPlaneAnchor in frame.anchors where plane.alignment == .vertical {
             var normal = SIMD3<Float>(plane.transform.columns.1.x, 0, plane.transform.columns.1.z)
             guard simd_length(normal) > 0.9 else { continue }
             normal = simd_normalize(normal)
-            if simd_dot(normal, wall.normal) < 0 { normal = -normal }
-            let turn = acos(min(1, simd_dot(normal, wall.normal)))
+            if simd_dot(normal, facing) < 0 { normal = -normal }
+            let turn = acos(min(1, simd_dot(normal, facing)))
             guard turn <= maxTurn else { continue }
             let origin = plane.transform.columns.3
             let offset = simd_dot(back - SIMD3<Float>(origin.x, origin.y, origin.z), normal)
@@ -208,7 +212,7 @@ extension IosARViewRealityKit {
                   abs(onPlane.z - plane.center.z) <= plane.extent.z / 2 + snapMargin
             else { continue }
             if let found = best, abs(found.offset) + found.turn / 4 <= abs(offset) + turn / 4 { continue }
-            best = (normal, offset, turn)
+            best = (normal, offset, turn, plane.identifier)
         }
         guard let snap = best else { return false }
         wall.followsPlanes = true
@@ -217,22 +221,23 @@ extension IosARViewRealityKit {
             return true
         }
 
-        let sine = simd_cross(wall.normal, snap.normal).y
-        let turn = simd_quatf(angle: atan2(sine, simd_dot(wall.normal, snap.normal)), axis: [0, 1, 0])
+        let sine = simd_cross(facing, snap.normal).y
+        let turn = simd_quatf(angle: atan2(sine, simd_dot(facing, snap.normal)), axis: [0, 1, 0])
         let position = back + turn.act(entity.position(relativeTo: nil) - back) - snap.normal * snap.offset
         let target = Transform(
             scale: entity.scale(relativeTo: nil),
             rotation: turn * entity.orientation(relativeTo: nil),
             translation: position)
         let noticeable = snap.turn > 2 * .pi / 180 || abs(snap.offset) > 0.02
-        if noticeable {
+        if noticeable && animated {
             entity.move(to: target, relativeTo: nil, duration: 0.25, timingFunction: .easeInOut)
             wall.settlesAt = CACurrentMediaTime() + 0.3
-            print("📐 Wall snap: \(entity.name) turned \(snap.turn * 180 / .pi)°, moved \(snap.offset) m onto a wall plane")
         } else {
             entity.setTransformMatrix(target.matrix, relativeTo: nil)
         }
-        wall.normal = snap.normal
+        if noticeable {
+            print("📐 Wall snap: \(entity.name) turned \(snap.turn * 180 / .pi)°, moved \(snap.offset) m onto plane \(snap.plane)")
+        }
         entity.components.set(wall)
         return true
     }
@@ -251,12 +256,10 @@ extension IosARViewRealityKit {
     /// Turns a wall entity about the vertical through the middle of its back,
     /// so it stays on its wall.
     func turnOnWall(_ entity: Entity, by turn: simd_quatf) {
-        guard var wall = entity.components[WallPlacementComponent.self] else { return }
+        guard let wall = entity.components[WallPlacementComponent.self] else { return }
         let back = entity.convert(position: wall.back, to: nil)
         entity.setOrientation(turn * entity.orientation(relativeTo: nil), relativeTo: nil)
         entity.setPosition(back + turn.act(entity.position(relativeTo: nil) - back), relativeTo: nil)
-        wall.normal = simd_normalize(turn.act(wall.normal))
-        entity.components.set(wall)
     }
 
     /// A hanging model has no ground under it to shade.

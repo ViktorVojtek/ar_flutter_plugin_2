@@ -52,8 +52,8 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
         if case .notAvailable = camera.trackingState { return nil }
         let origin = entity.position(relativeTo: nil)
         let eye = camera.transform.columns.3
-        if let wall = entity.components[WallPlacementComponent.self] {
-            if abs(simd_dot(SIMD3<Float>(eye.x, eye.y, eye.z) - origin, wall.normal)) < 0.2 { return nil }
+        if entity.components[WallPlacementComponent.self] != nil {
+            if abs(simd_dot(SIMD3<Float>(eye.x, eye.y, eye.z) - origin, wallFacing(entity))) < 0.2 { return nil }
         } else if abs(origin.y - eye.y) < 0.2 {
             return nil
         }
@@ -75,8 +75,8 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
         else { return }
         let eye = camera.transform.columns.3
         let position = entity.position(relativeTo: nil)
-        if let wall = entity.components[WallPlacementComponent.self] {
-            panOnWall(entity, normal: wall.normal, origin: ray.origin, direction: ray.direction)
+        if entity.components[WallPlacementComponent.self] != nil {
+            panOnWall(entity, normal: wallFacing(entity), origin: ray.origin, direction: ray.direction)
             return
         }
         let height = position.y - eye.y
@@ -263,10 +263,10 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
             panTouchLocation = location
             if panScreenOffset != nil {
                 panUnderFinger()
-            } else if let wall = entity.components[WallPlacementComponent.self] {
+            } else if entity.components[WallPlacementComponent.self] != nil {
                 // Along the wall: right on screen is right along it, up is up.
                 let panScale: Float = 0.004
-                let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), wall.normal))
+                let right = simd_normalize(simd_cross(SIMD3<Float>(0, 1, 0), wallFacing(entity)))
                 let movement = right * Float(translation.x) * panScale
                     - SIMD3<Float>(0, 1, 0) * Float(translation.y) * panScale
                 entity.setPosition(entity.position(relativeTo: nil) + movement, relativeTo: nil)
@@ -454,6 +454,7 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
                    !snapToWall(entity, maxTurn: wallSnapTurnAfterTurning) {
                     wall.followsPlanes = false
                     entity.components.set(wall)
+                    print("📐 Wall: \(entity.name) turned to \(wallFacing(entity)), no wall plane within 20°, left as turned")
                 }
             }
             selectedEntity = nil
