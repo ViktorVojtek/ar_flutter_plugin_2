@@ -94,11 +94,12 @@ extension IosARViewRealityKit: UIGestureRecognizerDelegate {
     }
 
     /// A wall entity goes where the ray meets the wall's plane through its
-    /// origin. A ray along the wall or away from it, or one that meets it
-    /// past the pan limit, leaves the entity where it is.
+    /// origin, from either side: an entity the user turned to face away from
+    /// the camera still moves. A ray along the plane, or one that meets it
+    /// behind the camera or past the pan limit, leaves the entity where it is.
     private func panOnWall(_ entity: Entity, normal: SIMD3<Float>, origin: SIMD3<Float>, direction: SIMD3<Float>) {
         let facing = simd_dot(direction, normal)
-        guard facing < -1e-3 else { return }
+        guard abs(facing) > 1e-3 else { return }
         let distance = simd_dot(entity.position(relativeTo: nil) - origin, normal) / facing
         let target = origin + direction * distance
         guard distance > 0, simd_distance(target, origin) <= maxPanDistanceMeters else { return }

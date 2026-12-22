@@ -2161,12 +2161,15 @@ class ArCoreCompatView(
 
     /**
      * A wall node goes where the ray from the camera meets the wall's plane
-     * through its origin. A ray along the wall or away from it, or one that
-     * meets it past the pan limit, leaves the node where it is.
+     * through its origin, from either side: a node the user turned to face
+     * away from the camera still moves. A ray along the plane, or one that
+     * meets it behind the camera or past the pan limit, leaves the node where
+     * it is.
      */
     private fun panOnWall(node: ModelNode, normal: Position, eye: Pose, direction: Position) {
         val facing = direction.x * normal.x + direction.y * normal.y + direction.z * normal.z
-        if (facing > -1e-3f) return
+        val length = sqrt(direction.x * direction.x + direction.y * direction.y + direction.z * direction.z)
+        if (abs(facing) <= 1e-3f * length) return
         val position = node.worldPosition
         val t = ((position.x - eye.tx()) * normal.x + (position.y - eye.ty()) * normal.y +
             (position.z - eye.tz()) * normal.z) / facing
