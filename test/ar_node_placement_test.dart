@@ -1,4 +1,5 @@
 import 'package:ar_flutter_plugin_2/datatypes/node_types.dart';
+import 'package:ar_flutter_plugin_2/datatypes/tracking_pause.dart';
 import 'package:ar_flutter_plugin_2/managers/ar_object_manager.dart';
 import 'package:ar_flutter_plugin_2/managers/ar_session_manager.dart';
 import 'package:ar_flutter_plugin_2/datatypes/config_planedetection.dart';
@@ -118,6 +119,26 @@ void main() {
     final manager = ARSessionManager(
         11, _FakeContext(), PlaneDetectionConfig.horizontalAndVertical);
     expect(await manager.findWall(), isNull);
+  });
+
+  test('a tracking pause reaches the app with its reason, and its end as null',
+      () async {
+    final manager = ARSessionManager(
+        12, _FakeContext(), PlaneDetectionConfig.horizontalAndVertical);
+    final told = <ARTrackingPause?>[];
+    manager.onTrackingPauseChanged = told.add;
+    Future<void> platformSays(String? pause) =>
+        messenger.handlePlatformMessage(
+            'arsession_12',
+            const StandardMethodCodec()
+                .encodeMethodCall(MethodCall('onTrackingPauseChanged', pause)),
+            (_) {});
+
+    await platformSays('insufficientLight');
+    await platformSays(null);
+    await platformSays('somethingNewer');
+    expect(told,
+        [ARTrackingPause.insufficientLight, null, ARTrackingPause.other]);
   });
 }
 
