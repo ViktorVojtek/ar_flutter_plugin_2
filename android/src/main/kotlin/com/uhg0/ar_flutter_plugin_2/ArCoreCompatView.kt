@@ -25,6 +25,7 @@ import com.google.ar.core.Plane
 import com.google.ar.core.Point
 import com.google.ar.core.Pose
 import com.google.ar.core.Session
+import com.google.ar.core.TrackingFailureReason
 import com.google.ar.core.TrackingState
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
@@ -112,6 +113,9 @@ class ArCoreCompatView(
         /** How far a plane may turn a wall model: after a drag or a plane update, and after the user turned it. */
         private const val WALL_SNAP_TURN = 0.7853982f  // 45°
         private const val WALL_SNAP_TURN_AFTER_TURNING = 0.34906584f  // 20°
+
+        /** A tracking pause shorter than this is not reported, so a few lost frames do not flash a hint. */
+        private const val TRACKING_PAUSE_HOLD_NS = 500_000_000L
     }
 
     private val uiHandler = Handler(Looper.getMainLooper())
@@ -196,7 +200,11 @@ class ArCoreCompatView(
     private var rotationStartScale: Scale? = null
     private var rotationStartWorldY: Float? = null
     private var currentlyRotatingNode: Node? = null  // Track node being rotated for per-frame scale enforcement
-    
+
+    // The tracking pause the app was last told of, and the frame time it began.
+    private var reportedTrackingPause: String? = null
+    private var trackingPauseSince = 0L
+
     // CRITICAL: Track if we're in a multi-touch gesture to aggressively block scale
     private var activePointerCount = 0
     private var isRotationActive = false  // Flag to track active rotation state
@@ -2480,6 +2488,36 @@ class ArCoreCompatView(
         
         sendPlaneUpdates(frame)
         sendLightingUpdate(frame)
+        reportTrackingPause(frame)
+    }
+
+    /**
+     * Tells the app when ARCore stops tracking the phone, and why: until it
+     * tracks again no model can be moved or turned, because the phone does not
+     * know where it is. A pause is told once it has lasted [TRACKING_PAUSE_HOLD_NS],
+     * its end at once. The pause while the session starts up is not told.
+     */
+    private fun reportTrackingPause(frame: Frame) {
+        val camera = frame.camera
+        val pause = if (camera.trackingState != TrackingState.PAUSED) null else when (camera.trackingFailureReason) {
+            TrackingFailureReason.NONE -> null
+            TrackingFailureReason.INSUFFICIENT_LIGHT -> "insufficientLight"
+            TrackingFailureReason.INSUFFICIENT_FEATURES -> "insufficientFeatures"
+            TrackingFailureReason.EXCESSIVE_MOTION -> "excessiveMotion"
+            TrackingFailureReason.CAMERA_UNAVAILABLE -> "cameraUnavailable"
+            else -> "other"
+        }
+        if (pause == null) {
+            trackingPauseSince = 0L
+        } else if (trackingPauseSince == 0L) {
+            trackingPauseSince = frame.timestamp
+        }
+        val due = pause == null || frame.timestamp - trackingPauseSince >= TRACKING_PAUSE_HOLD_NS
+        if (due && pause != reportedTrackingPause) {
+            reportedTrackingPause = pause
+            Log.d(TAG, "⏸️ Tracking pause: ${pause ?: "over"}")
+            sessionChannel.invokeMethod("onTrackingPauseChanged", pause)
+        }
     }
 
     /**

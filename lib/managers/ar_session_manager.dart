@@ -1,6 +1,7 @@
 import 'dart:math' show sqrt;
 
 import 'package:ar_flutter_plugin_2/datatypes/config_planedetection.dart';
+import 'package:ar_flutter_plugin_2/datatypes/tracking_pause.dart';
 import 'package:ar_flutter_plugin_2/models/ar_anchor.dart';
 import 'package:ar_flutter_plugin_2/models/ar_hittest_result.dart';
 import 'package:ar_flutter_plugin_2/models/ar_plane.dart';
@@ -15,6 +16,7 @@ typedef ARHitResultHandler = void Function(List<ARHitTestResult> hits);
 typedef ARPlaneResultHandler = void Function(ARPlane plane);
 typedef ErrorHandler = void Function(String error);
 typedef LightingConditionHandler = void Function(Map<String, dynamic> lightData);
+typedef TrackingPauseHandler = void Function(ARTrackingPause? pause);
 
 /// Manages the session configuration, parameters and events of an [ARView]
 class ARSessionManager {
@@ -41,6 +43,11 @@ class ARSessionManager {
 
   /// Receives lighting condition updates when monitoring is enabled
   LightingConditionHandler? onLightingConditionChanged;
+
+  /// Told why the phone stopped tracking once that has lasted half a second,
+  /// and null once it tracks again. Android only: ARKit goes on with a limited
+  /// pose instead, and models still move.
+  TrackingPauseHandler? onTrackingPauseChanged;
 
   ARSessionManager(int id, this.buildContext, this.planeDetectionConfig,
       {this.debug = false}) {
@@ -259,6 +266,13 @@ class ARSessionManager {
               }
             }
           }
+          break;
+        case 'onTrackingPauseChanged':
+          final name = call.arguments as String?;
+          onTrackingPauseChanged?.call(name == null
+              ? null
+              : ARTrackingPause.values.asNameMap()[name] ??
+                  ARTrackingPause.other);
           break;
         case 'onLightingConditionChanged':
           // print('💡 Flutter: Received onLightingConditionChanged callback');
