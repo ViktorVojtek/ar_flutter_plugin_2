@@ -1979,6 +1979,7 @@ class ArCoreCompatView(
 
         var nearest = FARTHEST_WALL
         var wall: Pair<Position, Position>? = null  // point, normal
+        val refused = mutableListOf<String>()
         for (plane in session.getAllTrackables(Plane::class.java)) {
             if (plane.type != Plane.Type.VERTICAL || plane.trackingState != TrackingState.TRACKING ||
                 plane.subsumedBy != null
@@ -1986,7 +1987,10 @@ class ArCoreCompatView(
             val pose = plane.centerPose
             val axis = pose.yAxis
             val level = sqrt(axis[0] * axis[0] + axis[2] * axis[2])
-            if (level < 0.9f) continue
+            if (level < 0.9f) {
+                refused += "slanted"
+                continue
+            }
             var nx = axis[0] / level
             var nz = axis[2] / level
             var toEye = (eye.tx() - pose.tx()) * nx + (eye.tz() - pose.tz()) * nz
@@ -1996,16 +2000,28 @@ class ArCoreCompatView(
                 toEye = -toEye
             }
             val approach = -(ray.x * nx + ray.z * nz)
-            if (approach < WALL_SETTLE_FACING) continue
+            if (approach < WALL_SETTLE_FACING) {
+                refused += "seen too flat ($approach)"
+                continue
+            }
             val distance = toEye / approach
-            if (distance > nearest) continue
+            if (distance > nearest) {
+                refused += "farther ($distance m)"
+                continue
+            }
             val at = Position(eye.tx() + ray.x * distance, eye.ty() + ray.y * distance, eye.tz() + ray.z * distance)
             val onPlane = pose.inverse().transformPoint(floatArrayOf(at.x, at.y, at.z))
             if (abs(onPlane[0]) > plane.extentX / 2 + WALL_SNAP_MARGIN ||
                 abs(onPlane[2]) > plane.extentZ / 2 + WALL_SNAP_MARGIN
-            ) continue
+            ) {
+                refused += "off its edge (${onPlane[0]}, ${onPlane[2]} of ${plane.extentX} x ${plane.extentZ} m)"
+                continue
+            }
             nearest = distance
             wall = at to Position(nx, 0f, nz)
+        }
+        if (wall == null && refused.isNotEmpty()) {
+            Log.d(TAG, "📐 Wall not settled: ${record.id}, walls refused: ${refused.joinToString()}")
         }
         val (at, normal) = wall ?: return@runCatching false
         faceAlong(record, facing, normal)
@@ -2696,6 +2712,7 @@ class ArCoreCompatView(
             .forEach { plane ->
                 val id = plane.hashCode().toString()
                 if (seenPlanes.add(id)) {
+                    Log.d(TAG, "📐 Plane found: ${plane.type}, ${plane.extentX} x ${plane.extentZ} m")
                     sessionChannel.invokeMethod("onPlaneDetected", plane.toMap())
                 }
             }
