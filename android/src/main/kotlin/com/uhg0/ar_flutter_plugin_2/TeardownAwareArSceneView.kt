@@ -62,7 +62,7 @@ internal class TeardownAwareArSceneView(
         if (wasAlive) {
             onBeforeDestroy?.let { hook -> runCatching(hook).onFailure { Log.w(TAG, "AR teardown hook failed", it) } }
             onBeforeDestroy = null
-            // SceneView 2.3.0: MaterialLoader builds its own UbershaderProvider, whose
+            // SceneView 2.3.0 to 2.3.4: MaterialLoader builds its own UbershaderProvider, whose
             // decompressed material archive is 16 MB, and MaterialLoader.destroy()
             // never frees it (ModelLoader frees its own). Measured 2026-10-26 with
             // heapprofd: two 16 MB archives per AR view, one freed.
@@ -83,7 +83,10 @@ internal class TeardownAwareArSceneView(
         if (wasAlive) ArSessionCoordinator.noteSceneViewDestroyed()
         // SceneView destroys its EGL context but leaves it current on this thread and
         // never destroys the 1x1 pbuffer it made current, so the driver keeps both
-        // (about 1 MB per view) until the process dies.
+        // (about 1 MB per view) until the process dies. Since 2.3.4 a Filament backend
+        // that is still busy defers the engine and the context to a later main-thread
+        // message; the engine renders on its own context, so releasing this one now is
+        // still safe, and the deferred destroy then frees a context nobody holds.
         if (ownsCurrentContext && EGL14.eglGetCurrentContext() == eglContext) {
             runCatching {
                 EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
