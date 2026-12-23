@@ -217,8 +217,6 @@ class ArCoreCompatView(
     // constructor already creates the session and calls back into this class.
     private var planeFindingMode = Config.PlaneFindingMode.HORIZONTAL
     private var depthOcclusionEnabled = false
-    private var wallDepthSearch = false  // Depth runs so findWall and settleOnWall find walls without a plane
-    private var lastWallFound: Position? = null  // Normal of the wall findWall last returned
     
     // Configurable gesture settings (set at init time only)
     private var debugGesturesEnabled = false  // Enable verbose gesture logging for development
@@ -559,9 +557,7 @@ class ArCoreCompatView(
                         // is the user's, and planes leave it alone until the next drag.
                         record?.takeIf { it.wallBack != null }?.let { wall ->
                             followWallTurn(wall)
-                            if (!snapToWall(wall, WALL_SNAP_TURN_AFTER_TURNING) && !turnBackToWall(wall)) {
-                                wall.followsPlanes = false
-                            }
+                            if (!snapToWall(wall, WALL_SNAP_TURN_AFTER_TURNING)) wall.followsPlanes = false
                         }
                         
                         handleGestureEnd("onRotationEnd", node)
@@ -1172,16 +1168,6 @@ class ArCoreCompatView(
             }
             "getFloorHeight" -> result.success(estimateFloorY())
             "findWall" -> result.success(findWall())
-            "setWallDepthSearch" -> {
-                val session = sceneView.session
-                val supported = session?.isDepthModeSupported(Config.DepthMode.AUTOMATIC) == true
-                val enable = supported && call.argument<Boolean>("enable") == true
-                if (session != null && enable != wallDepthSearch) {
-                    wallDepthSearch = enable
-                    applySessionConfig(session)
-                }
-                result.success(supported)
-            }
             "getAnchorPose" -> {
                 val anchorId = (call.argument<String>("anchorId"))
                 val anchorPose = anchorId?.let { anchorRecords[it]?.anchor?.pose }
@@ -1323,7 +1309,7 @@ class ArCoreCompatView(
                 // getLightEstimate reports pixelIntensity, which ARCore fills only in this mode.
                 config.lightEstimationMode = Config.LightEstimationMode.AMBIENT_INTENSITY
                 config.depthMode =
-                    if ((depthOcclusionEnabled || wallDepthSearch) && session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
+                    if (depthOcclusionEnabled && session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) {
                         Config.DepthMode.AUTOMATIC
                     } else {
                         Config.DepthMode.DISABLED
@@ -1832,9 +1818,6 @@ class ArCoreCompatView(
                 )
                 nodeRecords[nodeId] = nodeRecord
                 if (nodeRecord.wallBack != null) {
-                    nodeRecord.foundWall = nodeRecord.wallNormal?.takeIf { normal ->
-                        lastWallFound?.let { normal.x * it.x + normal.z * it.z > 0.999f } == true
-                    }
                     keepWallNodeAboveFloor(nodeRecord)
                     snapToWall(nodeRecord, WALL_SNAP_TURN)
                 }
@@ -1974,20 +1957,6 @@ class ArCoreCompatView(
     }
 
     /**
-     * Turns a wall node that is only slightly off the real wall it was hung on
-     * flat onto it again, for a wall no plane was found on.
-     */
-    private fun turnBackToWall(record: NodeRecord): Boolean {
-        val normal = record.wallNormal ?: return false
-        val wall = record.foundWall ?: return false
-        val turn = acos((normal.x * wall.x + normal.z * wall.z).coerceIn(-1f, 1f))
-        if (turn > WALL_SNAP_TURN_AFTER_TURNING) return false
-        faceAlong(record, normal, wall)
-        Log.d(TAG, "📐 Wall snap: ${record.id} turned ${turn * 180 / PI}° back onto its wall")
-        return true
-    }
-
-    /**
      * Hangs a wall node placed without a known wall on the nearest detected
      * one behind or in front of it as the camera sees it, so it stays where it
      * is on screen, however far it is from that wall and however it is turned.
@@ -1997,8 +1966,7 @@ class ArCoreCompatView(
         val facing = record.wallNormal ?: return@runCatching false
         if (record === panRecord || record.node === currentlyRotatingNode) return@runCatching false
         val session = sceneView.session ?: return@runCatching false
-        val frame = sceneView.frame ?: return@runCatching false
-        val camera = frame.camera
+        val camera = sceneView.frame?.camera ?: return@runCatching false
         if (camera.trackingState != TrackingState.TRACKING) return@runCatching false
         val eye = camera.pose
         val back = attachmentOf(record)
@@ -2052,10 +2020,6 @@ class ArCoreCompatView(
             nearest = distance
             wall = at to Position(nx, 0f, nz)
         }
-        if (wall == null) {
-            val pixel = onScreen(camera, back)
-            wall = pixel?.let { wallFromDepth(frame, ray, it[0], it[1]) }
-        }
         if (wall == null && refused.isNotEmpty()) {
             Log.d(TAG, "📐 Wall not settled: ${record.id}, walls refused: ${refused.joinToString()}")
         }
@@ -2064,8 +2028,7 @@ class ArCoreCompatView(
         moveAttachmentTo(record, at)
         keepWallNodeAboveFloor(record)
         record.followsPlanes = true
-        record.foundWall = normal
-        Log.d(TAG, "📐 Wall settled: ${record.id} moved from $away m, now at (${at.x}, ${at.y}, ${at.z})")
+        Log.d(TAG, "📐 Wall settled: ${record.id} moved from $away m to $nearest m from the camera")
         true
     }.getOrDefault(false)
 
@@ -2100,6 +2063,7 @@ class ArCoreCompatView(
                     trackable.isPoseInPolygon(hit.hitPose) -> trackable.centerPose.yAxis
                 trackable is Point &&
                     trackable.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL -> hit.hitPose.yAxis
+                trackable is com.google.ar.core.DepthPoint -> hit.hitPose.yAxis
                 else -> null
             } ?: return@firstNotNullOfOrNull null
             // A wall's normal is level; a slanted surface is no wall to hang on.
@@ -2113,69 +2077,12 @@ class ArCoreCompatView(
                 nz = -nz
             }
             Log.d(TAG, "📐 Wall: (${at.tx()}, ${at.ty()}, ${at.tz()}) normal ($nx, 0, $nz) from ${trackable.javaClass.simpleName}")
-            Position(at.tx(), at.ty(), at.tz()) to Position(nx, 0f, nz)
-        } ?: eye.zAxis.let { back ->
-            wallFromDepth(
-                frame, Position(-back[0], -back[1], -back[2]), sceneView.width / 2f, sceneView.height / 2f
+            mapOf(
+                "position" to listOf(at.tx(), at.ty(), at.tz()).map(Float::toDouble),
+                "normal" to listOf(nx, 0f, nz).map(Float::toDouble)
             )
         }
-    }.getOrNull()?.let { (at, normal) ->
-        lastWallFound = normal
-        mapOf(
-            "position" to listOf(at.x, at.y, at.z).map(Float::toDouble),
-            "normal" to listOf(normal.x, 0f, normal.z).map(Float::toDouble)
-        )
-    }
-
-    /**
-     * The wall that [ray] from the camera, drawn at pixel ([x], [y]), meets: a
-     * point on it and its level normal towards the camera. ARCore finds planes
-     * by texture, so a plain wall has none; its depth still shows it. The
-     * depths around the pixel must lie on one upright plane to count.
-     */
-    private fun wallFromDepth(frame: Frame, ray: Position, x: Float, y: Float): Pair<Position, Position>? {
-        if (!wallDepthSearch) return null
-        val step = sceneView.width * 0.08f
-        val points = (-2..2).flatMap { column -> (-1..1).map { row -> x + column * step to y + row * step } }
-            .filter { (px, py) -> px in 0f..sceneView.width.toFloat() && py in 0f..sceneView.height.toFloat() }
-            .mapNotNull { (px, py) ->
-                frame.hitTest(px, py).firstOrNull { it.trackable is com.google.ar.core.DepthPoint }?.hitPose
-            }
-        if (points.size < 9) {
-            Log.d(TAG, "📐 Depth wall: only ${points.size} points")
-            return null
-        }
-        // Seen from above an upright plane is a line: the points' long axis.
-        val n = points.size
-        val mx = points.sumOf { it.tx().toDouble() } / n
-        val mz = points.sumOf { it.tz().toDouble() } / n
-        val xx = points.sumOf { (it.tx() - mx) * (it.tx() - mx) } / n
-        val zz = points.sumOf { (it.tz() - mz) * (it.tz() - mz) } / n
-        val xz = points.sumOf { (it.tx() - mx) * (it.tz() - mz) } / n
-        val apart = kotlin.math.sqrt((xx - zz) * (xx - zz) + 4 * xz * xz)
-        val width = kotlin.math.sqrt((xx + zz + apart) / 2)
-        val rough = kotlin.math.sqrt(max(0.0, (xx + zz - apart) / 2))
-        val height = points.maxOf { it.ty() } - points.minOf { it.ty() }
-        val angle = kotlin.math.atan2(2 * xz, xx - zz) / 2
-        var nx = -kotlin.math.sin(angle).toFloat()
-        var nz = kotlin.math.cos(angle).toFloat()
-        val eye = frame.camera.pose
-        var toEye = (eye.tx() - mx.toFloat()) * nx + (eye.tz() - mz.toFloat()) * nz
-        if (toEye < 0f) {
-            nx = -nx
-            nz = -nz
-            toEye = -toEye
-        }
-        val approach = -(ray.x * nx + ray.z * nz)
-        val distance = if (approach > 0f) toEye / approach else Float.MAX_VALUE
-        val isWall = rough < 0.04 && width > 0.1 && height > 0.1f &&
-            approach >= WALL_SETTLE_FACING && distance <= FARTHEST_WALL
-        Log.d(TAG, "📐 Depth wall: ${if (isWall) "found" else "refused"}, $n points $width x $height m, " +
-            "rough $rough m, facing $approach, $distance m away")
-        if (!isWall) return null
-        return Position(eye.tx() + ray.x * distance, eye.ty() + ray.y * distance, eye.tz() + ray.z * distance) to
-            Position(nx, 0f, nz)
-    }
+    }.getOrNull()
 
     /** World height of the floor under the camera, null while none is known. */
     private fun estimateFloorY(): Double? = runCatching {
@@ -2279,19 +2186,14 @@ class ArCoreCompatView(
         } else if (abs(origin.y - camera.pose.ty()) < 0.2f) {
             return null
         }
-        return onScreen(camera, origin)?.let { floatArrayOf(it[0] - currentTouchX, it[1] - currentTouchY) }
-    }
-
-    /** The pixel [point] is drawn at, null behind the camera. */
-    private fun onScreen(camera: com.google.ar.core.Camera, point: Position): FloatArray? {
         val clip = FloatArray(4)
         android.opengl.Matrix.multiplyMV(
-            clip, 0, viewProjection(camera), 0, floatArrayOf(point.x, point.y, point.z, 1f), 0
+            clip, 0, viewProjection(camera), 0, floatArrayOf(origin.x, origin.y, origin.z, 1f), 0
         )
         if (clip[3] < 0.05f) return null
-        return floatArrayOf(
-            (clip[0] / clip[3] + 1f) / 2f * sceneView.width, (1f - clip[1] / clip[3]) / 2f * sceneView.height
-        )
+        val x = (clip[0] / clip[3] + 1f) / 2f * sceneView.width
+        val y = (1f - clip[1] / clip[3]) / 2f * sceneView.height
+        return floatArrayOf(x - currentTouchX, y - currentTouchY)
     }
 
     /**
@@ -3193,7 +3095,6 @@ class ArCoreCompatView(
         var wallNormal: Position? = null,  // Out of the wall for a wall node; panning keeps it on the wall
         val wallBack: Position? = null,  // Middle of a wall node's back, unturned, from its origin; turns pivot on it
         var wallYaw: Float = 0f,  // The turn about the vertical that wallBack and pivotOffset follow
-        var foundWall: Position? = null,  // Normal of the real wall the node was hung on, null on an imagined one
         var followsPlanes: Boolean = true,  // Whether a detected wall plane may still pull the wall node onto itself
         var pivotOffset: Position = Position(0f, 0f, 0f)  // Local offset that puts the attachment point on the anchor
     )

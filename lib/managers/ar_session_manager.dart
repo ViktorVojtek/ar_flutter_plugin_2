@@ -96,20 +96,6 @@ class ARSessionManager {
     }
   }
 
-  /// Runs ARCore's depth so that [findWall] and
-  /// `ARObjectManager.settleOnWall` also find plain walls it detects no plane
-  /// on. It costs power: turn it off once the wall is found. Android only;
-  /// false where it is not supported.
-  Future<bool> setWallDepthSearch(bool enable) async {
-    try {
-      return await _channel.invokeMethod<bool>(
-              'setWallDepthSearch', {'enable': enable}) ??
-          false;
-    } catch (e) {
-      return false;
-    }
-  }
-
   /// Returns the given anchor pose in Matrix4 format with respect to the world coordinate system of the [ARView]
   Future<Matrix4?> getPose(ARAnchor anchor) async {
     try {

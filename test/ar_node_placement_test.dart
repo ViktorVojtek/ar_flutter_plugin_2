@@ -105,24 +105,6 @@ void main() {
     expect(await manager.getFloorHeight(), isNull);
   });
 
-  test('setWallDepthSearch passes the switch and is false without support',
-      () async {
-    const channel = MethodChannel('arsession_15');
-    final calls = <MethodCall>[];
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      return call.method == 'setWallDepthSearch' ? true : null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-
-    final manager = ARSessionManager(
-        15, _FakeContext(), PlaneDetectionConfig.horizontalAndVertical);
-    expect(await manager.setWallDepthSearch(true), isTrue);
-    expect(calls.last.arguments, {'enable': true});
-    messenger.setMockMethodCallHandler(channel, null);
-    expect(await manager.setWallDepthSearch(true), isFalse);
-  });
-
   test('findWall is the point and the unit normal the platform found',
       () async {
     const channel = MethodChannel('arsession_10');
