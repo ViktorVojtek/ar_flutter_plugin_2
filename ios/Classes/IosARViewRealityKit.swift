@@ -670,6 +670,13 @@ class IosARViewRealityKit: NSObject, FlutterPlatformView, ARSessionDelegate {
             } else {
                 result(false)
             }
+
+        case "settleOnWall":
+            if let nodeId = arguments?["nodeId"] as? String, let entity = entityCollection[nodeId] {
+                result(settleOnWall(entity))
+            } else {
+                result(false)
+            }
             
         default:
             result(FlutterMethodNotImplemented)

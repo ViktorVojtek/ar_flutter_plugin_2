@@ -452,6 +452,23 @@ class ARObjectManager {
     }
   }
 
+  /// Hangs a [ARNodePlacement.wall] node that was placed without a known wall
+  /// on the wall plane detected where the camera sees the node, so it stays
+  /// where it is on screen. False while there is no such wall or the user
+  /// holds the node; ask again then.
+  Future<bool> settleOnWall(String nodeId) async {
+    try {
+      final result =
+          await _channel.invokeMethod<bool>('settleOnWall', {'nodeId': nodeId});
+      return result ?? false;
+    } catch (e) {
+      if (debug) {
+        print('Error in settleOnWall: $e');
+      }
+      return false;
+    }
+  }
+
   // =================================================================
   // Height-Locked Panning Methods
   // =================================================================

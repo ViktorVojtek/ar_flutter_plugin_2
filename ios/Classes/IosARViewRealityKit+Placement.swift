@@ -30,6 +30,9 @@ private let farthestWall: Float = 6.0
 private let snapReach: Float = 0.4
 private let snapMargin: Float = 0.3
 
+/// A wall seen flatter than this (cosine to its normal) takes no model that waits for a wall.
+private let settleFacing: Float = 0.35
+
 /// How far a plane may turn a model: after a drag or a plane update, and
 /// after the user turned it.
 let wallSnapTurn: Float = 45 * .pi / 180
@@ -221,13 +224,7 @@ extension IosARViewRealityKit {
             return true
         }
 
-        let sine = simd_cross(facing, snap.normal).y
-        let turn = simd_quatf(angle: atan2(sine, simd_dot(facing, snap.normal)), axis: [0, 1, 0])
-        let position = back + turn.act(entity.position(relativeTo: nil) - back) - snap.normal * snap.offset
-        let target = Transform(
-            scale: entity.scale(relativeTo: nil),
-            rotation: turn * entity.orientation(relativeTo: nil),
-            translation: position)
+        let target = hanging(entity, back: back, at: back - snap.normal * snap.offset, normal: snap.normal)
         let noticeable = snap.turn > 2 * .pi / 180 || abs(snap.offset) > 0.02
         if noticeable && animated {
             entity.move(to: target, relativeTo: nil, duration: 0.25, timingFunction: .easeInOut)
@@ -239,6 +236,76 @@ extension IosARViewRealityKit {
             print("📐 Wall snap: \(entity.name) turned \(snap.turn * 180 / .pi)°, moved \(snap.offset) m onto plane \(snap.plane)")
         }
         entity.components.set(wall)
+        return true
+    }
+
+    /// The world transform of a wall entity, its back now at `back`, once it
+    /// faces along `normal` with its back at `at`.
+    private func hanging(
+        _ entity: Entity, back: SIMD3<Float>, at: SIMD3<Float>, normal: SIMD3<Float>
+    ) -> Transform {
+        let facing = wallFacing(entity)
+        let sine = simd_cross(facing, normal).y
+        let turn = simd_quatf(angle: atan2(sine, simd_dot(facing, normal)), axis: [0, 1, 0])
+        return Transform(
+            scale: entity.scale(relativeTo: nil),
+            rotation: turn * entity.orientation(relativeTo: nil),
+            translation: at + turn.act(entity.position(relativeTo: nil) - back))
+    }
+
+    /// Hangs a wall entity placed without a known wall on the nearest detected
+    /// one behind or in front of it as the camera sees it, so it stays where
+    /// it is on screen, however far it is from that wall and however it is
+    /// turned. False while there is no such wall or a gesture holds the entity.
+    func settleOnWall(_ entity: Entity) -> Bool {
+        guard entity !== selectedEntity,
+              var wall = entity.components[WallPlacementComponent.self],
+              let frame = arView.session.currentFrame,
+              case .normal = frame.camera.trackingState else { return false }
+        let camera = frame.camera.transform.columns.3
+        let eye = SIMD3<Float>(camera.x, camera.y, camera.z)
+        let back = entity.convert(position: wall.back, to: nil)
+        let away = simd_distance(back, eye)
+        guard away >= 0.1 else { return false }
+        let ray = (back - eye) / away
+
+        var found: (at: SIMD3<Float>, normal: SIMD3<Float>, distance: Float)?
+        for case let plane as ARPlaneAnchor in frame.anchors where plane.alignment == .vertical {
+            var normal = SIMD3<Float>(plane.transform.columns.1.x, 0, plane.transform.columns.1.z)
+            guard simd_length(normal) > 0.9 else { continue }
+            normal = simd_normalize(normal)
+            let origin = plane.transform.columns.3
+            var toEye = simd_dot(eye - SIMD3<Float>(origin.x, origin.y, origin.z), normal)
+            if toEye < 0 {
+                normal = -normal
+                toEye = -toEye
+            }
+            let approach = -simd_dot(ray, normal)
+            guard approach >= settleFacing else { continue }
+            let distance = toEye / approach
+            guard distance <= found?.distance ?? farthestWall else { continue }
+            let at = eye + ray * distance
+            let onPlane = plane.transform.inverse * SIMD4<Float>(at, 1)
+            guard abs(onPlane.x - plane.center.x) <= plane.extent.x / 2 + snapMargin,
+                  abs(onPlane.z - plane.center.z) <= plane.extent.z / 2 + snapMargin
+            else { continue }
+            found = (at, normal, distance)
+        }
+        guard var target = found else { return false }
+
+        if let floorY = estimateFloorY() {
+            let bounds = entity.visualBounds(relativeTo: nil)
+            if !bounds.isEmpty {
+                target.at.y = max(target.at.y, floorY + wallFloorClearance + back.y - bounds.min.y)
+            }
+        }
+        entity.move(
+            to: hanging(entity, back: back, at: target.at, normal: target.normal),
+            relativeTo: nil, duration: 0.25, timingFunction: .easeInOut)
+        wall.followsPlanes = true
+        wall.settlesAt = CACurrentMediaTime() + 0.3
+        entity.components.set(wall)
+        print("📐 Wall settled: \(entity.name) moved from \(away) m to \(target.distance) m from the camera")
         return true
     }
 
